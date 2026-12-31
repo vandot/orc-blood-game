@@ -1,0 +1,51 @@
+/// An ammunition crate of planks with iron corners, 1.2 m wide, 0.9 m high, 0.8 m deep.
+namespace models
+
+@derive(Copy)
+pub struct Crate {}
+priv fn crate_iron(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), (p.y - 0.45).abs(), p.z.abs())
+    let shell = bx(q, 0.0, 0.0, 0.0, 0.612, 0.462, 0.412, 0.010)
+    let strap = carve.high(shell, (q.x - 0.36).abs() - 0.032)
+    let corner = carve.high(shell, 1.20 - (q.x / 0.6 + q.y / 0.45 + q.z / 0.4) * 0.44)
+    let d = carve.low(strap, corner)
+    for k in 0..3u64 { d = carve.low(d, carve.sdf_sphere(q.sub(carve.at3(0.36, 0.05 + 0.15 * k.to_f32(), 0.414)), 0.016)) }
+    // a handle of rope on each side
+    let r = carve.at3(p.z, p.y - 0.52, q.x - 0.635)
+    carve.low(d, carve.sdf_capsule(carve.at3(r.x, r.y + 2.2 * (0.0144 - r.x * r.x).max(0.0), r.z), carve.at3(-0.13, 0.03, 0.0), carve.at3(0.13, 0.03, 0.0), 0.017) * 0.7)
+}
+priv fn crate_wood(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), (p.y - 0.45).abs(), p.z.abs())
+    let d = bx(q, 0.0, 0.0, 0.0, 0.585, 0.435, 0.385, 0.006)
+    d = carve.low(d, bx(q, 0.0, 0.405, 0.385, 0.60, 0.045, 0.016, 0.006))
+    d = carve.low(d, bx(q, 0.555, 0.0, 0.385, 0.045, 0.45, 0.016, 0.006))
+    d = carve.low(d, bx(q, 0.585, 0.405, 0.0, 0.016, 0.045, 0.40, 0.006))
+    let gap = every(p.y - 0.09, 0.18)
+    let top = every(p.z, 0.16)
+    d + 0.010 * carve.ramp(0.010, 0.003, if at_top(p) { top } else { gap })
+}
+priv fn at_top(p: carve.V3) -> bool { (p.y - 0.45).abs() > 0.43 }
+impl carve.Shape for Crate {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.72, -0.06, -0.48), carve.at3(0.72, 0.98, 0.48)) }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(crate_iron(p), crate_wood(p)) }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let grain = carve.Noise { seed: 95 }.perlin3(p.x * 7.0, p.y * 95.0, p.z * 95.0).value
+        f.body(p) + if crate_wood(p) < crate_iron(p) { 0.0022 * grain } else { 0.0008 * grain }
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        if crate_iron(p) < crate_wood(p) { return old_paint(at, carve.V3.srgb(62u8, 64u8, 58u8), 0.5) }
+        let plank = (p.y / 0.18).floor() + 7.0 * (p.z / 0.16).floor() * (if at_top(p) { 1.0f32 } else { 0.0 })
+        let k = 0.5 + 0.5 * (plank * 9.1).sin()
+        let grain = carve.Noise { seed: 96 }.perlin3(p.x * 5.0, p.y * 70.0, p.z * 70.0).value
+        let green = carve.blend(carve.V3.srgb(88u8, 96u8, 62u8), carve.V3.srgb(112u8, 114u8, 76u8), k)
+        let bare = carve.blend(carve.V3.srgb(122u8, 96u8, 66u8), carve.V3.srgb(164u8, 136u8, 98u8), 0.5 + grain)
+        let worn = carve.ramp(0.02, 0.26, noise(p, 5.0, 97u32) + at.edge * 0.6 + 0.35 * grain)
+        let c = carve.blend(green, bare, worn)
+        // two pale stripes across the front
+        let s = (p.x.abs() - 0.13).abs()
+        if p.z.abs() > 0.37 && s < 0.028 && (p.y - 0.45).abs() < 0.17 { c = carve.blend(c, carve.V3.srgb(210u8, 196u8, 150u8), 0.7 * (1.0 - worn)) }
+        let dirt = carve.held((1.0 - at.open) * 1.1 + 0.4 * carve.ramp(0.25, 0.0, p.y), 0.0, 0.85)
+        carve.Paint { color: carve.blend(c, carve.V3.srgb(46u8, 36u8, 26u8), dirt), rough: 0.86 }
+    }
+}

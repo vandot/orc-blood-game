@@ -1,0 +1,147 @@
+/// A bag of rectangles. Cells count from the top left, starting at zero.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct PackItem {
+    pub id: u32
+    pub kind: u32
+    pub col: u32
+    pub row: u32
+    pub wide: u32
+    pub high: u32
+    pub rotated: bool = false
+    pub count: u32 = 1
+}
+
+pub fn PackItem.width(item: PackItem) -> u32 { if item.rotated { item.high } else { item.wide } }
+pub fn PackItem.height(item: PackItem) -> u32 { if item.rotated { item.wide } else { item.high } }
+
+@derive(Eq, Show)
+pub struct PackGrid {
+    pub cols: u32
+    pub rows: u32
+    priv entries: Vec<PackItem> = []
+    priv next_id: u32 = 1
+}
+
+priv fn grid_side(n: u32) -> u32 { std.num.min(16u32, std.num.max(1u32, n)) }
+
+pub fn pack_grid(cols: u32, rows: u32) -> PackGrid { PackGrid { cols: grid_side(cols), rows: grid_side(rows) } }
+pub fn PackGrid.items(g: PackGrid) -> [PackItem] from { g } { g.entries.view_of() }
+pub fn PackGrid.get(g: PackGrid, id: u32) -> Option<PackItem> {
+    for item in g.entries { if item.id == id { return .Some(item) } }
+    .None
+}
+
+/// The sides that count, whatever a game has written into `cols` and `rows`: what lies further out could never be loaded again.
+priv fn PackGrid.sides(g: PackGrid) -> (u32, u32) { (grid_side(g.cols), grid_side(g.rows)) }
+
+/// In a bag made smaller, what sticks out takes no cell from it.
+pub fn PackGrid.free_cells(g: PackGrid) -> u32 {
+    let (cols, rows) = g.sides()
+    let free = cols * rows
+    for e in g.entries {
+        let wide = std.num.min(cols, e.col + e.width()) - std.num.min(cols, e.col)
+        free -= wide * (std.num.min(rows, e.row + e.height()) - std.num.min(rows, e.row))
+    }
+    free
+}
+
+pub fn PackGrid.at(g: PackGrid, col: u32, row: u32) -> Option<PackItem> {
+    for e in g.entries {
+        if col >= e.col && col < e.col + e.width() && row >= e.row && row < e.row + e.height() { return .Some(e) }
+    }
+    .None
+}
+
+pub fn PackGrid.fits(g: PackGrid, col: u32, row: u32, w: u32, h: u32, ignore_id: Option<u32>) -> bool {
+    let (cols, rows) = g.sides()
+    if w == 0 || h == 0 || w > cols || h > rows || col > cols - w || row > rows - h { return false }
+    for e in g.entries {
+        if ignore_id == .Some(e.id) { continue }
+        if col < e.col + e.width() && e.col < col + w && row < e.row + e.height() && e.row < row + h { return false }
+    }
+    true
+}
+
+pub fn PackGrid.place(mut g: PackGrid, kind: u32, col: u32, row: u32, wide: u32, high: u32, rotated: bool, count: u32) -> Option<u32> {
+    if g.entries.len() >= 128 || count == 0 || g.next_id == std.u32.MAX { return .None }
+    let e = PackItem { id: g.next_id, kind, col, row, wide, high, rotated, count }
+    if !g.fits(col, row, e.width(), e.height(), .None) { return .None }
+    g.entries.push(e)
+    g.next_id += 1
+    .Some(e.id)
+}
+
+/// Search every row unturned before trying a quarter turn.
+pub fn PackGrid.auto_place(mut g: PackGrid, kind: u32, wide: u32, high: u32, count: u32) -> Option<u32> {
+    let (cols, rows) = g.sides()
+    for rotated in [false, true] {
+        if rotated && wide == high { break }
+        for row in 0..rows {
+            for col in 0..cols {
+                if g.place(kind, col, row, wide, high, rotated, count) is .Some(id) { return .Some(id) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn PackGrid.move_item(mut g: PackGrid, id: u32, col: u32, row: u32, rotated: bool) -> bool {
+    for i in 0..g.entries.len() {
+        if g.entries[i].id != id { continue }
+        let e = PackItem { col, row, rotated, ..g.entries[i] }
+        if !g.fits(col, row, e.width(), e.height(), .Some(id)) { return false }
+        g.entries[i] = e
+        return true
+    }
+    false
+}
+
+pub fn PackGrid.remove(mut g: PackGrid, id: u32) -> Option<PackItem> {
+    let found = g.get(id)
+    if found.is_some() { g.entries.retain { e => e.id != id } }
+    found
+}
+
+/// Save ids as well as positions, so removing an item never renumbers the rest.
+pub fn PackGrid.save(g: PackGrid, mut s: Save, prefix: str) {
+    s.count("${prefix}.n", g.entries.len().to_i64())
+    s.count("${prefix}.next", g.next_id.to_i64())
+    for i in 0..g.entries.len() {
+        let e = g.entries[i]
+        let key = "${prefix}.i$i"
+        s.count("${key}.id", e.id.to_i64())
+        s.count("${key}.k", e.kind.to_i64())
+        s.count("${key}.c", e.col.to_i64())
+        s.count("${key}.r", e.row.to_i64())
+        s.count("${key}.w", e.wide.to_i64())
+        s.count("${key}.h", e.high.to_i64())
+        s.flag("${key}.rot", e.rotated)
+        s.count("${key}.cnt", e.count.to_i64())
+    }
+}
+
+/// Keep the old bag unless the entire save fits its current dimensions.
+pub fn PackGrid.load(mut g: PackGrid, s: Saved, prefix: str) -> bool {
+    let .Some(n) = s.count("${prefix}.n", 0, 128) else { return false }
+    let .Some(next) = s.count("${prefix}.next", 1, std.u32.MAX.to_i64()) else { return false }
+    let bag = pack_grid(g.cols, g.rows)
+    for i in 0..n.to_u64() {
+        let key = "${prefix}.i$i"
+        let .Some(id) = s.count("${key}.id", 1, next - 1) else { return false }
+        let .Some(kind) = s.count("${key}.k", 0, std.u32.MAX.to_i64()) else { return false }
+        let .Some(col) = s.count("${key}.c", 0, 15) else { return false }
+        let .Some(row) = s.count("${key}.r", 0, 15) else { return false }
+        let .Some(wide) = s.count("${key}.w", 1, 16) else { return false }
+        let .Some(high) = s.count("${key}.h", 1, 16) else { return false }
+        let .Some(rotated) = s.flag("${key}.rot") else { return false }
+        let .Some(count) = s.count("${key}.cnt", 1, std.u32.MAX.to_i64()) else { return false }
+        if id.to_u32() < bag.next_id { return false }
+        bag.next_id = id.to_u32()
+        if bag.place(kind.to_u32(), col.to_u32(), row.to_u32(), wide.to_u32(), high.to_u32(), rotated, count.to_u32()).is_none() { return false }
+    }
+    bag.next_id = next.to_u32()
+    g = bag
+    true
+}

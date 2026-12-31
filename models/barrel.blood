@@ -1,0 +1,23 @@
+/// A fuel drum, 0.6 m across and 0.9 m high.
+namespace models
+
+@derive(Copy)
+pub struct Barrel {}
+impl carve.Shape for Barrel {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.36, -0.05, -0.36), carve.at3(0.36, 0.97, 0.36)) }
+    fn body(f: Self, p: carve.V3) -> f32 {
+        let dent = 0.030 * carve.ramp(0.26, 0.0, p.sub(carve.at3(0.20, 0.42, -0.24)).length()) + 0.018 * carve.ramp(0.2, 0.0, p.sub(carve.at3(-0.27, 0.66, 0.1)).length())
+        let r = (p.x * p.x + p.z * p.z).sqrt()
+        let rib = 0.012 * carve.ramp(0.028, 0.0, every(p.y - 0.30, 0.30)) * carve.ramp(0.1, 0.12, p.y) * carve.ramp(0.8, 0.78, p.y)
+        let wall = carve.high(r - 0.288 - rib + dent, (p.y - 0.45).abs() - 0.435)
+        let d = carve.high(wall, -carve.high(r - 0.268, 0.872 - p.y))
+        d = carve.low(d, carve.sdf_torus(carve.at3(p.x, (p.y - 0.45).abs() - 0.435, p.z), 0.286, 0.013))
+        d = carve.low(d, carve.sdf_cylinder(p, carve.at3(0.17, 0.86, 0.05), carve.at3(0.17, 0.892, 0.05), 0.034))
+        carve.low(d, carve.sdf_cylinder(p, carve.at3(-0.18, 0.86, -0.04), carve.at3(-0.18, 0.885, -0.04), 0.020)) * 0.85
+    }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.0016 * noise(p, 22.0, 101u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let c = if (at.p.y - 0.45).abs() < 0.085 { carve.V3.srgb(222u8, 196u8, 150u8) } else { carve.V3.srgb(176u8, 52u8, 30u8) }
+        old_paint(at, c, 0.45)
+    }
+}

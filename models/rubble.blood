@@ -1,0 +1,36 @@
+/// A heap of bricks, plaster and splinters, 2.4 m across, 0.45 m high.
+namespace models
+
+@derive(Copy)
+pub struct Rubble {}
+priv fn heap_of(p: carve.V3) -> (f32, f32) {
+    let r = (p.x * p.x + p.z * p.z * 1.7).sqrt()
+    let mound = p.y - 0.30 * carve.ramp(1.0, 0.0, r) + 0.05 + 0.10 * noise(p, 2.4, 211u32)
+    let best = (carve.high(mound * 0.7, r - 1.05), 0.0f32)
+    for k in 0..46u64 {
+        let n = k.to_f32()
+        let a = n * 2.39996
+        let far = 1.08 * ((n + 0.5) / 46.0).sqrt()
+        let (x, z) = (far * a.cos(), far * a.sin() * 0.76)
+        let y = 0.30 * carve.ramp(1.0, 0.0, (x * x + z * z * 1.7).sqrt()) + 0.02
+        let q = p.sub(carve.at3(x, y, z))
+        if q.dot(q) > 0.20 { continue }
+        let t = tipped(rolled(carve.turned(q, n * 1.7), 0.0, 0.0, 0.9 * (n * 5.1).sin()), 0.0, 0.0, 0.8 * (n * 3.3).cos())
+        let half = if k % 7 == 0 { carve.at3(0.22, 0.07, 0.17) } else if k % 5 == 0 { carve.at3(0.38, 0.035, 0.05) } else { carve.at3(0.115, 0.035, 0.055) }
+        let d = carve.sdf_round_box(t, half, 0.008)
+        if d < best.0 { best = (d, if k % 7 == 0 { 2.0 } else if k % 5 == 0 { 3.0 } else { 1.0 + 0.5 * (n * 0.37).fract() }) }
+    }
+    best
+}
+impl carve.Shape for Rubble {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-1.5, -0.35, -1.3), carve.at3(1.5, 0.75, 1.3)) }
+    fn grain(f: Self) -> f32 { 0.011 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.high(heap_of(p).0 * 0.85, -0.12 - p.y) }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.008 * noise(p, 13.0, 212u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let k = heap_of(at.p).1
+        let c = if k < 0.5 { carve.V3.srgb(136u8, 118u8, 90u8) } else if k < 1.99 { carve.blend(carve.V3.srgb(132u8, 70u8, 48u8), carve.V3.srgb(172u8, 108u8, 80u8), (k - 1.0) * 2.0) } else if k < 2.5 { carve.V3.srgb(182u8, 174u8, 156u8) } else { carve.V3.srgb(116u8, 94u8, 68u8) }
+        let dust = carve.held(0.25 + 0.4 * at.n.y + 0.5 * noise(at.p, 5.0, 213u32), 0.0, 0.7)
+        carve.Paint { color: carve.blend(carve.blend(c, carve.V3.srgb(170u8, 156u8, 130u8), dust), carve.V3.srgb(58u8, 47u8, 36u8), carve.held((1.0 - at.open) * 1.1, 0.0, 0.85)), rough: 0.95 }
+    }
+}

@@ -1,0 +1,257 @@
+/// One loop in sixteen poses, and the same poses painted from all sides in one pass.
+/// Everyone uses the same phase in all three rings. Only the nearest need an Actor.
+namespace plain
+
+const CLOSE_LIMIT: u64 = 128
+const MIDDLE_LIMIT: u64 = 1536
+const CROWD_LIMIT: u64 = 20000
+priv const CYCLE_LAYOUT: u32 = 670
+priv const CROWD_LAYOUT: u32 = 671
+priv const WALK_SHADERS: u32 = 672
+priv const WALK_PASSES: u32 = 680
+priv const TILE_W: u32 = 24
+priv const TILE_H: u32 = 40
+
+struct March {
+    role: u64
+    clip: str
+    /// Poses, colours, normals, depth, group to bake, groups to draw and the list of people.
+    base: u32
+    count: u32 = 0
+    walkers: u32 = 0
+    middle: u32 = 0
+    far: u32 = 0
+    extent: f32 = 0.0
+    surface: u32 = NO_PICTURES
+    paint: u32 = 0
+}
+
+fn Cast.prepare_crowds(mut c: Cast, names: [(str, str)], mut p: Painter) {
+    if names.is_empty() { return }
+    if names.len() > 4 { p.says("Use at most four file and clip pairs in crowds().") ; return }
+    // Validate the entire list before reserving any resources. A partial list has no pipelines.
+    let ready: Vec<March> = []
+    for (file, clip) in names {
+        let .Some(role) = c.role(file) else { p.says("Name the crowd file $file in figures() too.") ; return }
+        ready.push(March { role, clip: clip.clone(), base: p.next + ready.len().to_u32() * 8 })
+    }
+    p.next += ready.len().to_u32() * 8
+    c.marches = move ready
+    p.out.layout(CYCLE_LAYOUT, [.Storage])
+    p.out.layout(CROWD_LAYOUT, [.Uniform, .Storage, .Texture, .Texture, .Sampler])
+    let corner = render.VertexSlot { stride: CORNER_BYTES, per_instance: false, attrs: [(2, 24, .F32x2), (3, 32, .F32x4), (4, 48, .F32x4)] }
+    p.out.shader(WALK_SHADERS + 5, CROWD_BAKE_WGSL)
+    p.out.pipeline(WALK_PASSES + 5, render.Pipeline { shader: WALK_SHADERS + 5, layouts: [CYCLE_LAYOUT, SURFACE_LAYOUT], slots: [corner.clone()], targets: [.Rgba8, .Rgba8], depth: .Some(.Less), cull: 0 })
+    let slots = [corner, render.VertexSlot { stride: 48, per_instance: true, attrs: [(5, 0, .F32x4), (6, 16, .F32x4), (7, 32, .F32x4)] }].to_vec()
+    let thing = THING_WGSL.replace("@vertex fn vs(", "@vertex fn stiff(").replace("@fragment fn fs(", "@fragment fn solid(")
+    let view = "$CROWD_WGSL$CROWD_VIEW_WGSL"
+    p.out.shader(WALK_SHADERS, "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL$thing$view$CROWD_LIGHT_WGSL")
+    let before = p.seen.is_some()
+    for pass in [0u32, 4] {
+        let depth = before && pass == 0
+        p.out.pipeline(WALK_PASSES + pass, render.Pipeline { shader: WALK_SHADERS, layouts: [CROWD_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if depth { .GreaterEqual } else { .Greater }), depth_write: !depth, cull: 0 })
+    }
+    if before {
+        p.out.shader(WALK_SHADERS + 1, "$FRAME_WGSL${lens.NORMAL_WGSL}$view$CROWD_FORM_WGSL")
+        p.out.pipeline(WALK_PASSES + 1, render.Pipeline { shader: WALK_SHADERS + 1, layouts: [CROWD_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
+    }
+    for pass in [2u32, 3] {
+        let shadow = if pass == 2 { sun.CAST_WGSL } else { LAMP_CAST_WGSL }
+        p.out.shader(WALK_SHADERS + pass, "$shadow$CROWD_WGSL$CROWD_SHADE_WGSL")
+        p.out.pipeline(WALK_PASSES + pass, render.Pipeline { shader: WALK_SHADERS + pass, layouts: [CROWD_LAYOUT, if pass == 2 { p.light.cast_layout() } else { FRAME_LAYOUT }], slots: slots.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0 })
+    }
+}
+
+/// Centre on the feet plus half a height. The sphere round every pose keeps neighbouring atlas tiles apart.
+fn cycle_of(m: model.Model, node: u64, clip: u64, low: f32, tall: f32) -> (std.bytes.Bytes, f32) {
+    let .Some(which) = m.nodes[node].mesh else { return (std.bytes.Bytes.new(), 0.0) }
+    let .Some(skin) = m.nodes[node].skin else { return (std.bytes.Bytes.new(), 0.0) }
+    let pose = m.rest_pose()
+    let places: Vec<model.Affine> = []
+    let (palette, made, all): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+    let radius = 0.5f32
+    let across = 0.01f32
+    for i in 0..16u64 {
+        m.pose_clip(clip, m.clips[clip].length * i.to_f64() / 16.0, mut pose)
+        m.places(pose, mut places)
+        palette.clear()
+        let _ = m.add_palette(skin, places, mut palette)
+        m.meshes[which].skinned(palette, [], mut made)
+        for k in 0..made.len() / 6 {
+            let v = k * 6
+            let a = kit.vec3(made[v] / tall, (made[v + 1] - low) / tall - 0.5, made[v + 2] / tall)
+            radius = radius.max(a.length())
+            across = across.max(a.level().length())
+            for x in [a.x, a.y, a.z, made[v + 3], made[v + 4], made[v + 5]] { all.push(x) }
+        }
+    }
+    let extent = radius * 2.2
+    let bytes = std.bytes.Bytes.with_capacity(all.len() / 6 * 32)
+    for k in 0..all.len() / 6 {
+        let v = k * 6
+        if !put(mut bytes, [all[v], all[v + 1], all[v + 2], extent, all[v + 3], all[v + 4], all[v + 5], across * 2.2]) { return (std.bytes.Bytes.new(), 0.0) }
+    }
+    (bytes, extent)
+}
+
+priv fn March.bake(mut a: March, g: Guest, file: str, indices: u32, mut p: Painter) {
+    let m = g.body.model
+    let .Some(clip) = m.find_clip(a.clip) else { p.says("The crowd file $file has no clip ${a.clip}. Give a repeating clip from orc model.") ; return }
+    let nodes = [i for i in 0..m.nodes.len() if m.nodes[i].mesh.is_some()]
+    let fix = "For a crowd use one opaque skinned mesh with one material, 6 to 6000 vertices, at most 2000 triangles, no morphs and a repeating clip. Check $file with orc model."
+    if nodes.len() != 1 || m.nodes[nodes[0]].skin.is_none() || m.morph_count != 0 || !(g.tall > 0.000001 && m.clips[clip].length > 0.0) { p.says(fix) ; return }
+    let .Some(which) = m.nodes[nodes[0]].mesh else { p.says(fix) ; return }
+    let mesh = m.meshes[which]
+    let n = mesh.verts.len() / model.VERT_FLOATS
+    if n < 6 || n > 6000 || mesh.indices.len() > 6000 || mesh.indices.is_empty() || mesh.primitives.len() != 1 { p.says(fix) ; return }
+    let paint = WHITE
+    if mesh.primitives[0].material is .Some(i) {
+        if m.materials[i].alpha != .Opaque { p.says(fix) ; return }
+        if g.sets[i] is .Some(s) { a.surface = p.sets[s].group ; paint = p.sets[s].pictures[0] }
+    }
+    if paint == a.paint { return }
+    let b = a.base
+    if a.paint == 0 {
+        let (bytes, extent) = cycle_of(m, nodes[0], clip, g.low, g.tall)
+        if !(extent > 0.0 && extent <= 6.0) { p.says("Centre $file at its feet and use a loop that walks in place.") ; return }
+        a.extent = extent
+        a.count = mesh.indices.len().to_u32()
+        p.out.buffer(b, bytes.len(), render.STORAGE)
+        p.out.write_buffer(b, 0, bytes.view_of())
+        for i in 1..=3u32 { p.out.texture(b + i, TILE_W * 16, TILE_H * 32, 1, 1, if i == 3 { .Depth32 } else { .Rgba8 }, render.TARGET | render.SAMPLED) }
+        p.out.group(b + 4, CYCLE_LAYOUT, [(.Storage, b)])
+        for (i, frame) in [(5u32, FRAME), (6, MIRROR_FRAME)] {
+            p.out.group(b + i, CROWD_LAYOUT, [(.Uniform, frame), (.Storage, b), (.Texture, b + 1), (.Texture, b + 2), (.Sampler, SMOOTH)])
+        }
+        p.out.buffer(b + 7, (CROWD_LIMIT + MIDDLE_LIMIT) * 48, render.VERTEX)
+    }
+    a.paint = paint
+    let clear: Option<[f32; 4]> = .Some([0.0, 0.0, 0.0, 0.0])
+    p.out.pass(1, [render.ColorTarget { texture: b + 1, clear }, render.ColorTarget { texture: b + 2, clear }], .Some(render.DepthTarget { texture: b + 3, clear: .Some(1.0) }))
+    p.out.use_pipeline(WALK_PASSES + 5)
+    p.out.use_group(0, b + 4)
+    p.out.use_group(1, a.surface)
+    p.out.vertices(0, g.corners, 0)
+    p.out.indices(indices, 0)
+    p.out.draw_indexed(a.count, 512, 0, 0, 0)
+    p.out.end_pass()
+}
+
+/// Number of heights that fit in the picture. Keep the whole boundary bin in the coarser ring,
+/// so a tie cannot break the budget or make two neighbours swap on every step.
+fn crowd_edge(bins: [u64], most: u64, limit: u64) -> f32 {
+    let count = 0u64
+    for i in 0..limit {
+        count += bins[i]
+        if count > most { return i.to_f32() * 0.25 }
+    }
+    limit.to_f32() * 0.25
+}
+priv fn heights(a: kit.Person, eye: kit.Camera, high: f32) -> f32 {
+    let delta = a.at.minus(eye.at)
+    let front = delta.dot(eye.ahead) + a.tall * 0.5 * eye.ahead.y
+    // A long row just outside the picture should not take the whole near ring.
+    high * front.max(delta.length() * 0.35) / a.tall
+}
+
+fn Cast.march(mut c: Cast, mut q: kit.Picture, mut p: Painter) {
+    for k in 0..c.marches.len() {
+        c.marches[k].walkers = 0
+        c.marches[k].middle = 0
+        c.marches[k].far = 0
+        let r = c.marches[k].role
+        if c.roles[r].guest.is_empty() { continue }
+        let indices = c.crew.indices(c.roles[r].guest[0].kind)
+        c.marches[k].bake(c.roles[r].guest[0], c.roles[r].file, indices, mut p)
+    }
+    if q.crowds.is_empty() || !p.wrong.is_empty() { return }
+    let bins: Vec<u64> = Vec.filled(128, 0u64)
+    let high = 2.0 * (q.camera.lens * 0.5).tan()
+    let right = q.camera.right()
+    let total = 0u64
+    let used: Vec<bool> = Vec.filled(c.marches.len(), false)
+    for group in q.crowds {
+        if group.kind >= c.marches.len() || used[group.kind] { p.says("Use each number from crowds() at most once in p.crowd, starting at zero.") ; return }
+        used[group.kind] = true
+        total += group.people.len()
+        if total > CROWD_LIMIT { p.says("Give p.crowd at most $CROWD_LIMIT people across all groups.") ; return }
+        for a in group.people {
+            if !(a.at.length() <= 1.0e12 && a.phase.abs() <= 1.0e12 && a.yaw.abs() <= 1.0e12 && a.tall > 0.0 && a.tall <= 1000.0) { p.says("Give everyone in p.crowd a finite place, yaw and phase within a trillion, and a height above zero up to 1000 metres.") ; return }
+            let h = heights(a, q.camera, high)
+            if h < 32.0 { bins[(h * 4.0).to_u64()] += 1 }
+        }
+    }
+    let close = crowd_edge(bins, CLOSE_LIMIT, 36)
+    let edge = crowd_edge(bins, MIDDLE_LIMIT, 128)
+    for group in q.crowds {
+        let k = group.kind
+        let r = c.marches[k].role
+        if c.roles[r].guest.is_empty() { continue }
+        let mid = std.bytes.Bytes.new()
+        let far = std.bytes.Bytes.with_capacity(group.people.len() * 48)
+        let long = c.roles[r].guest[0].body.length(c.marches[k].clip).to_f32()
+        for index in 0..group.people.len() {
+            let a = group.people[index]
+            let h = heights(a, q.camera, high)
+            let phase = a.phase - a.phase.floor()
+            // Subtracting -1 from a very small negative f32 can round up to exactly one.
+            if phase >= 1.0 { phase = 0.0 }
+            if h < close {
+                let actor = kit.actor(c.roles[r].file, a.tall, a.at)
+                actor.color = a.color
+                actor.lights = false
+                actor.stay(c.marches[k].clip, phase * long)
+                actor.step(a.at, kit.way_of(a.yaw, 0.0))
+                q.actors.push(move actor)
+                continue
+            }
+            let at = a.at.plus(kit.UP.times(a.tall * 0.5))
+            let rel = at.minus(q.camera.at)
+            // A card has no shadow of its own. Leave it out only if neither the eye nor a mirror can see it.
+            if h >= edge && q.wet.is_none() {
+                let radius = a.tall * c.marches[k].extent
+                let depth = rel.dot(q.camera.ahead) + radius
+                let half = depth * high * 0.5
+                if depth < q.camera.near || rel.dot(right).abs() > half * c.aspect + radius || rel.dot(q.camera.up).abs() > half + radius { continue }
+            }
+            c.marches[k].walkers += 1
+            let lift = ((h - 22.0) / 45.0).clamp(0.0, 1.0)
+            let tint = a.color.light().times(1.0 + lift * 0.18)
+            let fade = if edge > 0.0 { ((h / edge - 0.8) * 5.0).clamp(0.0, 1.0) } else { 1.0f32 }
+            let (x, z) = (-a.yaw.sin(), -a.yaw.cos())
+            if fade < 1.0 {
+                c.standing.push((at, a.tall * c.marches[k].extent))
+                let _ = put(mut mid, [rel.x, rel.y, rel.z, a.tall, x, z, phase * 16.0, fade, tint.x, tint.y, tint.z, 1.0 + lift * 0.15])
+            }
+            if fade > 0.0 {
+                // Far cards keep their list index in the whole part and the extra width in the fraction.
+                // Below a sixty-fourth of the picture, read the nearest instant only.
+                let instant = if h >= 64.0 { ((phase * 16.0).round().to_u32() % 16).to_f32() } else { phase * 16.0 }
+                let _ = put(mut far, [rel.x, rel.y, rel.z, a.tall, x, z, instant, -fade, tint.x, tint.y, tint.z, index.to_f32() + lift * 0.15])
+            }
+        }
+        c.marches[k].middle = (mid.len() / 48).to_u32()
+        c.marches[k].far = (far.len() / 48).to_u32()
+        mid.push_bytes(far.view_of())
+        if mid.len() > 0 { p.out.write_buffer(c.marches[k].base + 7, 0, mid.view_of()) }
+    }
+}
+
+fn Cast.draw_crowds(c: Cast, pass: u32, shadow: bool, mut p: Painter) {
+    for a in c.marches {
+        if a.middle == 0 && (shadow || a.far == 0) { continue }
+        let g = c.roles[a.role].guest[0]
+        p.out.use_pipeline(WALK_PASSES + pass)
+        p.out.use_group(0, a.base + (if pass == 4 { 6 } else { 5 }))
+        if pass == 0 { p.out.use_group(3, if p.ease.corners { SEEN_GROUP } else { OPEN_GROUP }) }
+        if pass == 0 || pass == 4 { p.out.use_group(2, a.surface) }
+        p.out.vertices(0, g.corners, 0)
+        p.out.vertices(1, a.base + 7, 0)
+        if a.middle > 0 {
+            p.out.indices(c.crew.indices(g.kind), 0)
+            p.out.draw_indexed(a.count, a.middle, 0, 0, 0)
+        }
+        if !shadow && a.far > 0 { p.out.draw(6, a.far, 0, a.middle) }
+        p.out.use_group(0, if pass == 4 { MIRROR_FRAME_GROUP } else { FRAME_GROUP })
+    }
+}

@@ -1,0 +1,55 @@
+/// Walkers that share a figure and a loop. The game decides where they go, for instance with Ways and apart_all.
+namespace kit
+
+@derive(Copy, Eq)
+pub struct Person {
+    pub at: Vec3
+    /// Like the camera, in radians. Zero faces -z.
+    pub yaw: f32 = 0.0
+    /// Rounds of the clip. Add the distance walked divided by the distance in one round.
+    pub phase: f32 = 0.0
+    pub tall: f32 = 1.8
+    pub color: Color = Color { r: 255, g: 255, b: 255 }
+}
+
+pub struct Crowd { pub kind: u64, pub people: Vec<Person> }
+
+/// The number in Game.crowds and the people to show. The list belongs to this picture from here on.
+pub fn Picture.crowd(mut p: Picture, kind: u64, move people: Vec<Person>) {
+    p.crowds.push(Crowd { kind, people })
+}
+
+/// Recycle scenery only. A window or a free camera must never change a play.
+/// Take a margin around the widest intended view, including the whole walker.
+fn outside_street(c: Camera, aspect: f32, at: Vec3, tall: f32) -> bool {
+    let v = at.plus(UP.times(tall * 0.5)).minus(c.at)
+    let z = v.dot(c.ahead)
+    let edge = (c.lens * 0.5).tan() * aspect
+    z < -tall || v.dot(c.right()).abs() > edge * z.max(0.0) + tall * (1.0 + edge)
+}
+
+/// For a level street. Once a step, bring at most one distant bystander round to a side ahead of the eye.
+/// Give the largest width / height the game supports. Keep the order, seed and tick in game time.
+pub fn bystanders(mut people: Vec<Person>, camera: Camera, aspect: f32, reach: f32, tick: u64, seed: u64) {
+    if people.is_empty() || !(aspect > 0.0 && aspect.is_finite() && reach > 0.0 && reach.is_finite()) { return }
+    let c = camera.placed(aspect)
+    let ahead = c.ahead.level().unit()
+    if ahead == (Vec3 {}) { return }
+    let k = tick % people.len()
+    let a = people[k]
+    if !(a.tall > 0.0 && a.tall.is_finite()) { return }
+    if !outside_street(c, aspect, a.at, a.tall) { return }
+    let off = a.at.minus(c.at)
+    if off.dot(ahead) > 0.0 && off.level().length() < reach * 2.0 { return }
+    let r = dice(seed ^ tick, "bystanders")
+    let side = if r.range_f32(0.0, 1.0) < 0.5 { -1.0f32 } else { 1.0f32 }
+    let far = r.range_f32(reach * 0.35, reach)
+    let along = vec3(c.at.x, a.at.y, c.at.z).plus(ahead.times(far))
+    let edge = (c.lens * 0.5).tan() * aspect
+    let across = edge * along.minus(c.at).dot(c.ahead).max(0.0) + a.tall * (1.2 + edge)
+    let to = along.plus(c.right().times(side * across))
+    if to.is_finite() && outside_street(c, aspect, to, a.tall) {
+        people[k].at = to
+        people[k].yaw = yaw_of(c.right().times(-side))
+    }
+}

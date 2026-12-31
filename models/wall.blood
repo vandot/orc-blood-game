@@ -1,0 +1,30 @@
+/// One blast wall of concrete, 4 m wide and 3.4 m high, thicker at its foot. Front and back are alike.
+namespace models
+
+@derive(Copy)
+pub struct Wall {}
+impl carve.Shape for Wall {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-2.1, -0.15, -0.55), carve.at3(2.1, 3.55, 0.55)) }
+    fn grain(f: Self) -> f32 { 0.018 }
+    fn body(f: Self, p: carve.V3) -> f32 {
+        let z = p.z.abs()
+        let foot = carve.held((0.55 - p.y) / 0.25, 0.0, 1.0)
+        let half = 0.13 + 0.27 * foot
+        let d = carve.high(carve.high(z - half, p.x.abs() - 1.985), carve.high(p.y - 3.38, -p.y - 0.08)) * 0.72
+        // two panels let into it, holes to lift it by, and corners that broke off
+        d = carve.high(d, -bx(carve.at3(p.x.abs(), p.y, z), 0.98, 1.95, 0.16, 0.80, 1.10, 0.055, 0.03))
+        d = carve.high(d, -carve.sdf_cylinder(carve.at3(p.x.abs(), p.y, p.z), carve.at3(1.1, 3.20, -0.4), carve.at3(1.1, 3.20, 0.4), 0.055))
+        let bite = p.sub(carve.at3(1.85, 3.45, 0.05)).length() - 0.30 - 0.13 * noise(p, 5.0, 71u32)
+        let bite2 = p.sub(carve.at3(-1.2, 3.50, -0.1)).length() - 0.20 - 0.12 * noise(p, 6.0, 72u32)
+        let bite3 = p.sub(carve.at3(-2.0, 0.62, 0.22)).length() - 0.17 - 0.10 * noise(p, 7.0, 73u32)
+        carve.high(d, -carve.low(bite, carve.low(bite2, bite3)))
+    }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let pit = carve.ramp(0.26, 0.10, carve.cells(p.mul(9.0), 74u32)) * carve.ramp(0.0, 0.25, noise(p, 1.7, 75u32))
+        let board = carve.ramp(0.010, 0.0, every(p.y + 0.004 * noise(p, 5.0, 77u32), 0.42))
+        // shots have left their marks
+        let shot = carve.ramp(0.16, 0.04, carve.cells(carve.at3(p.x * 1.6, p.y * 1.6, p.z.signum() * 3.0), 76u32))
+        f.body(p) + 0.010 * pit + 0.004 * board + 0.030 * shot + 0.004 * noise(p, 14.0, 78u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint { concrete(at) }
+}

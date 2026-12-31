@@ -1,0 +1,33 @@
+/// A sliding gate of steel, 6 m wide and 3.2 m high, with the triangle of Drovania.
+namespace models
+
+@derive(Copy)
+pub struct Gate {}
+priv fn emblem(x: f32, y: f32) -> f32 {
+    // an equal-sided triangle, 1 at its middle to 0 at its rim, as high as 1
+    let a = 0.33 + y
+    let b = 0.33 - 0.5 * y + 0.866 * x
+    let c = 0.33 - 0.5 * y - 0.866 * x
+    carve.low(a, carve.low(b, c)) * 3.0
+}
+impl carve.Shape for Gate {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-3.15, -0.05, -0.28), carve.at3(3.15, 3.4, 0.28)) }
+    fn grain(f: Self) -> f32 { 0.018 }
+    fn body(f: Self, p: carve.V3) -> f32 {
+        let q = carve.at3(p.x.abs(), p.y - 1.65, p.z.abs())
+        let d = bx(q, 0.0, 0.0, 0.0, 2.98, 1.50, 0.050, 0.01)
+        d = carve.low(d, bx(carve.at3(q.x, q.y.abs(), q.z), 0.0, 1.48, 0.0, 3.04, 0.075, 0.115, 0.015))
+        d = carve.low(d, bx(q, 2.97, 0.0, 0.0, 0.075, 1.55, 0.115, 0.015))
+        d = carve.low(d, bx(q, 0.0, 0.0, 0.0, 3.0, 0.060, 0.105, 0.012))
+        d = carve.low(d, carve.high(bx(q, 0.0, 0.0, 0.0, 3.0, 1.5, 0.095, 0.01), 0.045 - every(p.x + 0.5, 1.0)))
+        d = carve.low(d, bx(carve.at3(every(p.x, 0.86), q.y.abs(), q.z), 0.0, 1.41, 0.115, 0.014, 0.014, 0.012, 0.005))
+        for k in 0..9u64 { let x = -2.8 + 0.7 * k.to_f32() ; d = carve.low(d, carve.sdf_capsule(p, carve.at3(x, 3.15, 0.0), carve.at3(x, 3.32, 0.0), 0.020)) }
+        d
+    }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.004 * noise(p, 3.0, 105u32) + 0.0012 * noise(p, 22.0, 106u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let e = emblem(at.p.x / 1.7, (at.p.y - 1.60) / 1.7)
+        let c = if e > 0.0 && e < 0.26 || e > 0.55 { carve.V3.srgb(214u8, 100u8, 32u8) } else if e > 0.0 { carve.V3.srgb(204u8, 196u8, 172u8) } else { carve.V3.srgb(78u8, 88u8, 82u8) }
+        old_paint(at, c, 1.3)
+    }
+}

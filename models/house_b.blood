@@ -1,0 +1,57 @@
+/// What shells have left of a house, 8 m wide and up to 7 m high: empty windows, a torn top edge, beams. Front to -z.
+namespace models
+
+@derive(Copy)
+pub struct HouseB {}
+priv fn house_b_wall(p: carve.V3) -> f32 {
+    let d = bx(p, 0.0, 3.50, 0.0, 3.995, 3.60, 0.25, 0.01)
+    d = carve.high(d, -hole(p, -2.3, 1.10, 0.75, 1.30))
+    d = carve.high(d, -hole(p, 0.35, 1.75, 0.62, 0.85))
+    d = carve.high(d, -hole(p, 2.65, 1.75, 0.62, 0.85))
+    for x in [-2.3f32, 0.35, 2.65] { d = carve.high(d, -bx(p, x, 5.15, 0.0, 0.62, 0.95, 0.6, 0.01)) }
+    d = carve.low(d, carve.high(bx(p, 0.0, 0.22, -0.02, 3.995, 0.34, 0.29, 0.02), -hole(p, -2.3, 1.10, 0.75, 1.30)))
+    d = carve.low(d, bx(p, 0.0, 3.52, -0.05, 3.995, 0.10, 0.25, 0.02))
+    for x in [0.35f32, 2.65] { d = carve.low(d, bx(p, x, 0.86, -0.09, 0.78, 0.05, 0.23, 0.015)) }
+    for x in [-2.3f32, 0.35, 2.65] { d = carve.low(d, bx(p, x, 4.14, -0.09, 0.78, 0.05, 0.23, 0.015)) }
+    // torn off along a jagged line, deepest right of the middle
+    let q = carve.at3(p.x, p.y, 0.0)
+    let step = 0.35 * ((p.x * 1.4).sin() + 0.6 * (p.x * 3.7 + 1.0).sin())
+    let top = 6.75 - 1.9 * carve.ramp(1.9, 0.0, (p.x - 1.5).abs()) + step + 0.5 * noise(q, 1.8, 151u32)
+    d = carve.high(d, (p.y - top) * 0.6)
+    // one shell went right through
+    let shell = q.sub(carve.at3(-0.95, 3.0, 0.0)).length() - 0.62 - 0.55 * noise(q, 1.9, 152u32)
+    carve.high(d, -shell * 0.6)
+}
+priv fn house_b_wood(p: carve.V3) -> f32 {
+    let d = frame_of(p, 0.35, 1.75, 0.62, 0.85)
+    let t = rolled(p, 2.65, 1.85, 0.5)
+    d = carve.low(d, carve.sdf_round_box(carve.at3(t.x, t.y, p.z + 0.16), carve.at3(0.72, 0.08, 0.02), 0.004))
+    let u = rolled(p, 2.60, 1.60, -0.35)
+    d = carve.low(d, carve.sdf_round_box(carve.at3(u.x, u.y, p.z + 0.12), carve.at3(0.70, 0.09, 0.02), 0.004))
+    // beams that stick out where the floor was
+    for x in [-3.3f32, -1.75, -0.2, 3.35] { d = carve.low(d, bx(p, x, 3.72, -0.28, 0.075, 0.095, 0.26 + 0.10 * (x * 5.0).sin(), 0.01)) }
+    d
+}
+impl carve.Shape for HouseB {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-4.1, -0.2, -0.75), carve.at3(4.1, 7.9, 0.4)) }
+    fn grain(f: Self) -> f32 { 0.017 }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 0.20 { 0.10 } else { 1.0 } }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(house_b_wall(p), house_b_wood(p)) }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let b = f.body(p)
+        if house_b_wood(p) < house_b_wall(p) { return b + 0.003 * noise(carve.at3(p.x, p.y, p.z), 14.0, 143u32) }
+        let e = house_b_bare(p)
+        b + e * (0.022 + 0.013 * brick_joint(p)) + (1.0 - e) * 0.005 * noise(p, 6.0, 144u32) + 0.04 * carve.ramp(0.16, 0.04, carve.cells(carve.at3(p.x * 1.1, p.y * 1.1, 5.0), 153u32))
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        if house_b_wood(p) < house_b_wall(p) { return old_wood(at, carve.V3.srgb(96u8, 72u8, 52u8)) }
+        let a = house_paint(at, house_b_bare(p), carve.V3.srgb(166u8, 172u8, 158u8), carve.V3.srgb(198u8, 200u8, 184u8))
+        // soot over the windows and round the hole
+        let q = carve.at3(p.x, p.y, 0.0)
+        let soot: f32 = carve.ramp(1.6, 0.3, q.sub(carve.at3(-0.95, 3.2, 0.0)).length())
+        for x in [-2.3f32, 0.35, 2.65] { soot = carve.high(soot, carve.ramp(0.75, 0.2, (p.x - x).abs()) * carve.ramp(7.2, 6.1, p.y) * carve.ramp(5.9, 6.1, p.y)) }
+        carve.Paint { color: carve.blend(a.color, carve.V3.srgb(40u8, 35u8, 31u8), carve.held(soot * (0.65 + 0.8 * noise(q, 2.2, 154u32)), 0.0, 0.85)), rough: 0.92 }
+    }
+}
+priv fn house_b_bare(p: carve.V3) -> f32 { carve.held(bare_brick(p, 155u32) + carve.ramp(1.25, 0.9, carve.at3(p.x + 0.95, p.y - 3.0, 0.0).length()) + carve.ramp(5.4, 6.4, p.y + 0.5 * noise(p, 1.5, 156u32)), 0.0, 1.0) }

@@ -1,0 +1,47 @@
+/// A breastwork of sandbags, 2.4 m wide, four layers, 1.0 m high.
+namespace models
+
+@derive(Copy)
+pub struct Sandbags {}
+/// The nearest bag: how far, and a number for it.
+priv fn bags(p: carve.V3) -> (f32, f32) {
+    let best: (f32, f32) = (9.0, 0.0)
+    for row in 0..5u64 {
+        let r = row.to_f32()
+        let count: u64 = if row % 2 == 0 { 5 } else { 4 }
+        for side in 0..2u64 {
+            if row == 4 && side == 1 { continue }
+            for k in 0..count {
+                let n = r * 11.0 + side.to_f32() * 5.0 + k.to_f32()
+                let wob = (n * 12.9898).sin()
+                let x = (k.to_f32() - (count.to_f32() - 1.0) * 0.5) * 0.475 + 0.025 * wob
+                let y = 0.105 + r * 0.188 + 0.012 * (n * 4.1).sin()
+                let z = if row == 4 { 0.0f32 } else { (side.to_f32() - 0.5) * (0.42 - 0.045 * r) }
+                if row == 4 && (k == 0 || k == 3) { continue }
+                let q = carve.turned(p.sub(carve.at3(x, y, z)), 0.16 * (n * 7.3).sin())
+                let t = rolled(q, 0.0, 0.0, 0.07 * (n * 3.3).sin())
+                let sag = carve.at3(t.x, t.y + 0.25 * t.x * t.x, t.z)
+                let d = carve.sdf_round_box(sag, carve.at3(0.262, 0.112, 0.158), 0.088)
+                if d < best.0 { best = (d, n) }
+            }
+        }
+    }
+    best
+}
+impl carve.Shape for Sandbags {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-1.4, -0.08, -0.52), carve.at3(1.4, 1.12, 0.52)) }
+    fn grain(f: Self) -> f32 { 0.012 }
+    fn body(f: Self, p: carve.V3) -> f32 { bags(p).0 * 0.85 }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        // no weave: threads finer than the picture's dots came out as stripes
+        f.body(p) + 0.0045 * noise(p, 26.0, 94u32) + 0.0016 * noise(p, 70.0, 95u32) + 0.010 * noise(p, 9.0, 91u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let n = bags(at.p).1
+        let k = carve.held(0.5 + 0.5 * (n * 5.7).sin() + 0.5 * noise(at.p, 5.0, 92u32), 0.0, 1.0)
+        let c = carve.blend(carve.V3.srgb(138u8, 118u8, 82u8), carve.V3.srgb(178u8, 160u8, 122u8), k)
+        let dirt = carve.held((1.0 - at.open) * 1.1 + 0.5 * carve.ramp(0.35, 0.0, at.p.y) + 0.3 * noise(at.p, 3.0, 93u32), 0.0, 0.85)
+        let rubbed = carve.held(at.edge * 0.4 + 0.15 * at.n.y, 0.0, 0.35)
+        carve.Paint { color: carve.blend(carve.blend(c, carve.V3.srgb(66u8, 52u8, 36u8), dirt), carve.V3.srgb(200u8, 184u8, 150u8), rubbed), rough: 0.95 }
+    }
+}

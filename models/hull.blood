@@ -1,0 +1,78 @@
+/// The hull of the Mammoth, the heavy tank of the Drovanian army: 6.8 m long, 3.4 m wide, front to -z, its foot at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Hull {}
+priv fn camo_paint(at: carve.Place, size: f32) -> carve.Paint {
+    let p = at.p
+    let (a, b) = (noise(p, 0.85, 171u32), noise(p, 1.0, 172u32))
+    let c = if a > 0.10 { carve.V3.srgb(74u8, 80u8, 52u8) } else if b > 0.13 { carve.V3.srgb(98u8, 74u8, 50u8) } else { carve.V3.srgb(126u8, 126u8, 88u8) }
+    old_paint(at, c, size)
+}
+priv fn hull_tracks(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs() - 1.42, p.y, p.z)
+    // a band round the wheels: high at both ends
+    let lift = 0.24 * carve.ramp(2.35, 3.2, p.z.abs())
+    let outer = bx(carve.at3(q.x, q.y, q.z), 0.0, 0.54 + lift * 0.45, 0.0, 0.27, 0.51 - lift * 0.45, 3.28, 0.26)
+    let lug = 0.020 * carve.ramp(0.055, 0.04, every(p.z + p.y * 0.35, 0.17))
+    let d = outer * 0.85 - lug
+    d = carve.high(d, -bx(q, 0.0, 0.55 + lift * 0.4, 0.0, 0.5, 0.38 - lift * 0.4, 3.10, 0.24))
+    for k in 0..6u64 {
+        let z = -2.15 + 0.86 * k.to_f32()
+        let c = carve.at3(q.x, q.y - 0.43, q.z - z)
+        let w = carve.sdf_cylinder(c, carve.at3(-0.22, 0.0, 0.0), carve.at3(0.22, 0.0, 0.0), 0.355)
+        w = carve.high(w, -carve.sdf_torus(carve.at3(c.y, c.x - 0.22, c.z), 0.21, 0.055))
+        d = carve.low(d, carve.low(w, carve.sdf_cylinder(c, carve.at3(0.0, 0.0, 0.0), carve.at3(0.265, 0.0, 0.0), 0.085)))
+    }
+    for z in [-2.88f32, 2.88] {
+        let c = carve.at3(q.x, q.y - 0.66, q.z - z)
+        d = carve.low(d, carve.sdf_cylinder(c, carve.at3(-0.2, 0.0, 0.0), carve.at3(0.2, 0.0, 0.0), 0.27))
+    }
+    d
+}
+priv fn hull_steel(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), p.y, p.z)
+    // the tub, its bow in two slopes
+    let d = bx(q, 0.0, 0.92, 0.0, 1.16, 0.50, 3.35, 0.03)
+    d = carve.low(d, bx(q, 0.0, 1.26, 0.12, 1.70, 0.17, 3.15, 0.03))
+    d = carve.high(d, (p.y - 1.44) * 0.42 - (p.z + 2.05) * 0.90)
+    d = carve.high(d, -(p.y - 0.42) * 0.62 - (p.z + 2.95) * 0.78)
+    // skirts of plates over the tracks
+    // each is a little bent and solid behind: thin flat ones came out with torn pictures
+    let plate = bx(carve.at3(q.x + 0.011 * (p.z * 3.57 + 0.4).sin() - 0.05 * (p.y - 1.02) * (p.y - 1.02), q.y, q.z), 1.555, 1.02, 0.10, 0.200, 0.30, 3.0, 0.014)
+    d = carve.low(d, carve.high(plate, 0.014 - every(p.z + 0.4, 0.88)))
+    // engine deck with its grille, boxes and a towing rope
+    let deck = carve.high(bx(q, 0.52, 1.46, 2.35, 0.42, 0.040, 0.62, 0.015), 0.018 - every(p.z, 0.085))
+    d = carve.low(d, deck)
+    d = carve.low(d, bx(q, 1.42, 1.53, 1.65, 0.24, 0.12, 0.70, 0.03))
+    d = carve.low(d, bx(q, 1.42, 1.50, -0.55, 0.22, 0.08, 0.55, 0.03))
+    d = carve.low(d, carve.sdf_cylinder(q, carve.at3(1.10, 1.46, -2.38), carve.at3(1.10, 1.46, -2.52), 0.10))
+    d = carve.low(d, bx(p, -0.55, 1.44, -1.55, 0.30, 0.05, 0.24, 0.05))
+    d = carve.low(d, carve.sdf_cylinder(q, carve.at3(0.55, 1.05, 3.30), carve.at3(0.55, 1.05, 3.52), 0.11))
+    carve.low(d, pill(p, (-1.25, 1.46, -1.2), (-1.18, 1.46, 0.9), 0.026))
+}
+priv fn hull_blocks(p: carve.V3) -> f32 {
+    // they lie on the upper slope of the bow: `u` runs down along it and `out` away from it
+    let (a, b) = (p.y - 1.17, p.z + 2.63)
+    let u = b * 0.906 + a * 0.4226
+    let out = a * 0.906 - b * 0.4226
+    let x = p.x - (p.x / 0.44).round() * 0.44
+    let v = u - (u / 0.32).round() * 0.32
+    carve.high(carve.sdf_round_box(carve.at3(x, out - 0.02, v), carve.at3(0.195, 0.065, 0.135), 0.018), carve.high(p.x.abs() - 1.08, u.abs() - 0.47))
+}
+impl carve.Shape for Hull {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-1.95, -0.1, -3.75), carve.at3(1.95, 1.85, 3.75)) }
+    fn grain(f: Self) -> f32 { 0.015 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(carve.low(hull_steel(p), hull_blocks(p)), hull_tracks(p)) * 0.85 }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.0035 * noise(p, 8.0, 173u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        if hull_tracks(p) < carve.low(hull_steel(p), hull_blocks(p)) {
+            let mud = carve.held(0.45 + 1.2 * noise(p, 3.0, 174u32) + (1.0 - at.open) * 0.5, 0.0, 1.0)
+            return carve.Paint { color: carve.blend(carve.blend(carve.V3.srgb(58u8, 54u8, 50u8), carve.V3.srgb(120u8, 100u8, 72u8), mud), carve.V3.srgb(150u8, 146u8, 138u8), carve.held(at.edge * 0.6, 0.0, 0.5)).mul(0.45 + 0.55 * at.open), rough: 0.85, metal: 0.2 * (1.0 - mud) }
+        }
+        let a = camo_paint(at, 1.0)
+        let mud = carve.held(carve.ramp(1.15, 0.55, p.y + 0.3 * noise(p, 2.4, 175u32)), 0.0, 0.8)
+        carve.Paint { color: carve.blend(a.color, carve.V3.srgb(116u8, 97u8, 70u8), mud), rough: 0.85 }
+    }
+}

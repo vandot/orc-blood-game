@@ -1,0 +1,115 @@
+/// Trees with a year, and shapes that have a coarser form for far away.
+/// The shaders for leaves are made when the first file with a material called `season_leaves` comes. A game without one never sends them.
+namespace plain
+
+priv const LEAF_SHADERS: u32 = 440
+priv const LEAVES: u32 = 460
+
+/// Whether these are leaves with a year: a cutout with pictures, by the material's name. `season_leaves_c98a2b` says the colour of its autumn too.
+fn has_season(m: model.Model, material: Option<u64>) -> bool {
+    let .Some(i) = material else { return false }
+    m.materials[i].name.starts_with(SEASON_NAME) && m.materials[i].alpha is .Mask { .. } && m.materials[i].base_texture.is_some() && m.materials[i].metal_rough_texture.is_some()
+}
+priv const SEASON_NAME: str = "season_leaves"
+/// An oak's, if the name says none.
+priv const AUTUMN: u32 = 0xBF7F2C
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= 48 && c <= 57 { .Some((c - 48).to_u32()) } else if c >= 97 && c <= 102 { .Some((c - 87).to_u32()) } else if c >= 65 && c <= 70 { .Some((c - 55).to_u32()) } else { .None }
+}
+fn autumn_of(name: str) -> u32 {
+    let at = SEASON_NAME.len() + 1
+    if name.len() < at + 6 || name.byte(at - 1) != 95 { return AUTUMN }
+    let n = 0u32
+    for i in at..at + 6 { let .Some(d) = hex_digit(name.byte(i)) else { return AUTUMN } ; n = n * 16 + d }
+    n
+}
+
+/// How the wind takes a corner of a file WITH pictures: TEXCOORD_1 is bend, and the cluster's number with how loose it is behind the point, as TEXCOORD_0
+/// has it in one without. What shines by itself has no room for it and stands still.
+fn blown_with_pictures(mesh: model.Mesh, k: u64, flutter: f32) -> f32 {
+    if mesh.uv1.len() < k * 2 + 2 { return 0.0 }
+    let w = blown(mesh.uv1[k * 2], mesh.uv1[k * 2 + 1], 1.0)
+    w[3] = flutter
+    wind_mark(w)
+}
+/// Of a leaf's corner, where others say how they shine: the wind, when the turn of its twig comes, the colour of its autumn.
+/// The turn is COLOR_0's fourth, from 0.6 for the first to 1 for the last, so that a program that knows nothing of it still shows the leaves.
+fn leaf_shine(mesh: model.Mesh, k: u64, autumn: u32) -> [f32; 3] {
+    let turn = if mesh.colors.len() < k * 4 + 4 { 0.5f32 } else { ((mesh.colors[k * 4 + 3] - 0.6) / 0.4).clamp(0.0, 1.0) }
+    [blown_with_pictures(mesh, k, 0.55), if turn.is_finite() { turn } else { 0.5 }, autumn.to_f32()]
+}
+
+/// From how many metres on a part of a file is shown: a node called `form_18` from 18 metres on, up to where the next one begins. `.None`: always.
+fn form_of(name: str) -> Option<f32> {
+    if !name.starts_with("form_") || name.len() < 6 || name.len() > 10 { return .None }
+    let n = 0u32
+    for i in 5..name.len() { let c = name.byte(i) ; if c < 48 || c > 57 { return .None } ; n = n * 10 + (c - 48).to_u32() }
+    .Some(n.to_f32())
+}
+/// Which form of its file a thing shows from the eye, or -1 where the file has none. A thing twice as large is changed twice as far away.
+fn Painter.form_near(p: Painter, t: kit.Thing, eye: kit.Vec3) -> f32 {
+    // the farthest that has begun, or the nearest there is
+    let (best, least, far) = (-1.0f32, 1.0e9f32, -1.0f32)
+    for k in 0..p.mesh_count(t.shape) {
+        if p.forms[p.mesh_at(t.shape, k).to_u64()] is .Some(from) {
+            if far < 0.0 { far = t.at.minus(eye).length() / t.size.x.abs().max(t.size.y.abs()).max(t.size.z.abs()).max(0.0001) }
+            least = least.min(from)
+            if from <= far { best = best.max(from) }
+        }
+    }
+    if far < 0.0 { -1.0 } else { best.max(least) }
+}
+/// Whether a mesh belongs to that form, or to all of them.
+fn Painter.is_shown(p: Painter, mesh: u64, form: f32) -> bool { match p.forms[mesh] { .Some(from) => from == form, .None => true } }
+
+/// The ordinary shaders with a leaf's look in place of the picture's colour. `holes`: whether it still has to find out where there is none.
+priv fn leaf_shader(code: str, holes: bool) -> str {
+    code.replace("// mask input", "").replace("// mask varying", "@location(13) @interpolate(flat) leaf: vec3f,")
+        // a leaf is as light on its back as on its front, and nothing in it shines
+        .replace("// mask corner", "out.leaf = vec3f(shine.y, year_of(surface.z), shine.z); out.face = 2u;")
+        .replace("let paint = textureSample(color_picture, pictures, p.uv);", "let paint = leaf_look(p.uv, p.leaf);")
+        // its picture says all about its surface: no pattern is worked out for it
+        .replace("const PAINTED = false;", "const PAINTED = true;")
+        .replace("// mask test", if holes { "if (paint.a < 0.5) { return vec4f(0.0, 0.0, 0.0, -1.0); }" } else { "" })
+        .replace("let glowing = shine.rgb;", "let glowing = vec3f(0.0);")
+        .replace("kind == LEAF", "true")
+        // in the shade of others a leaf still lets through what comes from the whole sky, and a crown is no wall: some sun gets to its inside
+        .replace("(shade * s.occlusion * through / PI);", "(max(shade, 0.24 * cloud) * s.occlusion * max(through, 0.30) / PI);\n    c += s.albedo * vec3f(1.30, 1.20, 0.45) * ambient_from(vec3f(0.0, 1.0, 0.0)) * (0.90 * mix(1.0, s.occlusion, 0.6));")
+        // what lies under another leaf of its twig is dark: from afar that is what tells leaves from a green cloth
+        .replace("s.occlusion = more.r * seen;", "s.occlusion = more.r * seen; s.albedo *= mix(0.30, 1.0, more.r * more.r);")
+        // no two leaves are the same green: some yellow with the sun, some blue in their shade
+        .replace("let shine_of_its_own", "s.albedo *= mix(vec3f(0.78, 0.87, 0.93), vec3f(1.26, 1.15, 0.74), hue_of(more.b * 1.7, p.leaf.x));\n  let shine_of_its_own")
+        // its normals make a crown round, so many a leaf that one sees looks away: lit from there, but without the sky's mirror that only a real edge has
+        .replace("let shine_of_its_own", "s.normal = normalize(s.normal + view * max(0.3 - dot(s.normal, view), 0.0)); s.roughness = max(s.roughness, 0.75);\n  let shine_of_its_own")
+}
+priv fn leaf_form() -> str {
+    // Whether it is a hole is found out before anything is thrown away: a card allows no slope of a place in a picture after that
+    let body = open_form().replace("// mask input", "").replace("// mask varying", "@location(13) @interpolate(flat) leaf: vec3f, @location(14) uv: vec2f,")
+        .replace("// mask corner", "out.leaf = vec3f(shine.y, year_of(surface.z), shine.z); out.uv = uv; out.face = 2u;")
+        .replace("var p = incoming;", "var p = incoming;\n  let gone = leaf_look(p.uv, p.leaf).a < 0.5;").replace("// mask test", "if (gone) { discard; }")
+    "@group(1) @binding(0) var color_picture: texture_2d<f32>; @group(1) @binding(2) var surface_picture: texture_2d<f32>; @group(1) @binding(4) var pictures: sampler;$LEAF_WGSL$body"
+}
+fn Painter.season_pipelines(mut p: Painter) {
+    if p.seasons { return }
+    p.seasons = true
+    let slots: Vec<render.VertexSlot> = [corner_slot(), thing_slot()]
+    let before = p.seen.is_some()
+    let light = "$FRAME_WGSL$WIND_WGSL${sun.WGSL}$AIR_WGSL$STUFF_WGSL$LAID_WGSL"
+    p.out.shader(LEAF_SHADERS + THING, "$light${leaf_shader(THING_WGSL, !before)}$LEAF_WGSL")
+    p.out.shader(LEAF_SHADERS + THING_ALONE, "$light${leaf_shader(THING_WGSL, true)}$LEAF_WGSL")
+    let pictures = "@group(2) @binding(0) var color_picture: texture_2d<f32>; @group(2) @binding(2) var surface_picture: texture_2d<f32>; @group(2) @binding(4) var pictures: sampler;"
+    p.out.shader(LEAF_SHADERS + SHADE, "$FRAME_WGSL$WIND_WGSL${sun.CAST_WGSL}$pictures$LEAF_WGSL$LEAF_SHADOW_WGSL")
+    p.out.shader(LEAF_SHADERS + LAMP_SHADE, "$FRAME_WGSL$WIND_WGSL$LAMP_CAST_WGSL$pictures$LEAF_WGSL$LEAF_SHADOW_WGSL")
+    for pass in [THING, THING_ALONE] {
+        // The depth before it knows every hole already. Only what is exactly there is lit, so no leaf behind another costs any light, and no hole in one before.
+        let equal = before && pass == THING
+        p.out.pipeline(LEAVES + pass, render.Pipeline { shader: LEAF_SHADERS + pass, layouts: [FRAME_LAYOUT, p.light.layout(), SURFACE_LAYOUT, SEEN_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(if equal { .Equal } else { .Greater }), depth_write: !equal, cull: 0 })
+    }
+    if before {
+        p.out.shader(LEAF_SHADERS + FORM, "$FRAME_WGSL$WIND_WGSL${lens.NORMAL_WGSL}${leaf_form()}")
+        p.out.pipeline(LEAVES + FORM, render.Pipeline { shader: LEAF_SHADERS + FORM, layouts: [FRAME_LAYOUT, SURFACE_LAYOUT], slots: slots.clone(), targets: [.Rgba16Float], depth: .Some(.Greater), cull: 0 })
+    }
+    for pass in [SHADE, LAMP_SHADE] {
+        p.out.pipeline(LEAVES + pass, render.Pipeline { shader: LEAF_SHADERS + pass, layouts: [FRAME_LAYOUT, if pass == SHADE { p.light.cast_layout() } else { FRAME_LAYOUT }, SURFACE_LAYOUT], slots: slots.clone(), depth: .Some(.Less), depth_bias: 2, cull: 0 })
+    }
+}

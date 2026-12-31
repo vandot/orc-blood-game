@@ -1,0 +1,84 @@
+/// Notes in time, for a game that makes its own music.
+///
+///     tempo: kit.tempo(96.0, 4)                 // 96 beats a minute, each in 4 parts
+///
+///     if g.tempo.step() is .Some(t) {           // in every step; `t` when a part begins in this one
+///         let at = kit.How { late: t.late }     // and it begins so many seconds after the step does
+///         if t.part == 0 { s.note(.Own(DRUM), at) }
+///         if t.part == 2 { s.note(.Own(BELL), kit.How { pitch: kit.semitones(CHORD[t.beat]), ..at }) }
+///     }
+///
+/// It counts and knows no clock, so a play has the same music every time. Its speed may change in any step.
+namespace kit
+
+/// A part of a beat that begins in this step.
+@derive(Copy, Eq, Show)
+pub struct Tick {
+    /// Parts since the beginning, from 0 on.
+    pub count: u64
+    pub bar: u64
+    /// Which beat of the bar, and which part of the beat, from 0 on.
+    pub beat: u64
+    pub part: u64
+    /// Seconds from the beginning of this step to the beginning of the part, for `kit.How`.
+    pub late: f32
+}
+@derive(Copy, Eq, Show)
+pub struct Tempo {
+    /// Beats a minute, 10 to 400.
+    pub speed: f32
+    priv parts: u64
+    /// Beats in a bar.
+    priv bar: u64 = 4
+    priv count: u64 = 0
+    /// Steps until the next part begins.
+    priv wait: f64 = 0.0
+}
+/// `parts` of a beat: 1 to 8, 4 for sixteenths, 3 for a waltz's eighths in a slow three.
+pub fn tempo(speed: f32, parts: u32) -> Tempo { Tempo { speed, parts: std.num.clamp(parts, 1, 8).to_u64() } }
+/// So many beats in a bar instead of four.
+pub fn Tempo.beats(t: Tempo, bar: u32) -> Tempo { Tempo { bar: std.num.max(bar, 1).to_u64(), ..t } }
+/// Once in every step.
+pub fn Tempo.step(mut t: Tempo) -> Option<Tick> {
+    let speed = if whole(t.speed) { t.speed.clamp(10.0, 400.0) } else { 100.0 }
+    let out: Option<Tick> = .None
+    if t.wait < 1.0 {
+        let beat = t.count / t.parts
+        out = .Some(Tick { count: t.count, bar: beat / t.bar, beat: beat % t.bar, part: t.count % t.parts, late: (t.wait.max(0.0) / 60.0).to_f32().min(0.016666) })
+        t.count += 1
+        // 400 beats of 8 parts are one a step at most, so none is left out
+        t.wait += 3600.0 / (speed.to_f64() * t.parts.to_f64())
+    }
+    t.wait -= 1.0
+    out
+}
+
+test "every part comes once and at its time, whatever the speed" {
+    for (speed, parts) in [(96.0f32, 4u32), (137.0, 3), (400.0, 8), (61.7, 1)] {
+        let t = tempo(speed, parts)
+        let next = 0u64
+        for step in 0..7200u64 {
+            if t.step() is .Some(k) {
+                assert k.count == next && k.late >= 0.0 && k.late < STEP
+                let should = next.to_f64() * 60.0 / (speed.to_f64() * parts.to_f64())
+                assert (step.to_f64() / 60.0 + k.late.to_f64() - should).abs() < 0.00001
+                next += 1
+            }
+        }
+        assert next.to_f64() >= 120.0 / 60.0 * speed.to_f64() * parts.to_f64() - 1.0
+    }
+}
+test "bars, beats and parts, and a speed that changes" {
+    let t = tempo(120.0, 2).beats(3)
+    let seen: Vec<(u64, u64, u64)> = []
+    for _ in 0..121 { if t.step() is .Some(k) { seen.push((k.bar, k.beat, k.part)) } }
+    assert seen.len() == 9 && seen[0] == (0, 0, 0) && seen[1] == (0, 0, 1) && seen[5] == (0, 2, 1) && seen[6] == (1, 0, 0)
+    let (last, most) = (0.0f64, 0.0f64)
+    for step in 0..600u64 {
+        t.speed = 60.0 + step.to_f32() * 0.2
+        if t.step() is .Some(k) { let now = step.to_f64() / 60.0 + k.late.to_f64() ; if last > 0.0 { most = most.max(now - last) } ; last = now }
+    }
+    assert most < 0.51
+    t.speed = std.f32.NAN
+    for _ in 0..60 { let _ = t.step() }
+}

@@ -1,0 +1,42 @@
+/// A watchtower of timber, 2.8 m square, its floor 3.6 m up, with a tin roof. Boards round the top to 4.6 m.
+namespace models
+
+@derive(Copy)
+pub struct Tower {}
+priv fn tower_tin(p: carve.V3) -> f32 {
+    let wave = 0.018 * (p.x * 42.0).sin()
+    let slope = p.y - 6.35 + 0.17 * p.z - wave
+    carve.high((slope.abs() - 0.022) * 0.8, bx(p, 0.0, 6.35, 0.0, 1.75, 0.6, 1.75, 0.02))
+}
+priv fn tower_wood(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), p.y, p.z.abs())
+    // legs lean in a little on their way up
+    let lean = 0.045 * p.y
+    let d = carve.high(bx(carve.at3(q.x + lean * 0.5, p.y, q.z + lean * 0.5), 1.42, 3.1, 1.42, 0.085, 3.2, 0.085, 0.012), p.y - 6.45)
+    d = carve.low(d, bx(q, 0.0, 3.52, 0.0, 1.50, 0.055, 1.50, 0.01) + 0.012 * carve.ramp(0.012, 0.004, every(p.x, 0.22)))
+    d = carve.low(d, bx(q, 1.36, 3.40, 0.0, 0.055, 0.10, 1.55, 0.01))
+    let side = carve.high(bx(q, 0.0, 4.12, 1.38, 1.42, 0.50, 0.026, 0.006), 0.010 - every(p.y, 0.25))
+    let side2 = carve.high(bx(q, 1.38, 4.12, 0.0, 0.026, 0.50, 1.42, 0.006), 0.010 - every(p.y, 0.25))
+    d = carve.low(d, carve.low(side, side2))
+    // crosses between the legs
+    let z = q.z - 1.38 + lean * 0.5
+    let cross = carve.low(rolled(carve.at3(q.x, p.y, z), 0.0, 1.75, 0.98).y.abs(), rolled(carve.at3(-q.x, p.y, z), 0.0, 1.75, 0.98).y.abs()) - 0.062
+    d = carve.low(d, carve.high(carve.high(cross, z.abs() - 0.024), carve.high(q.x - 1.40, (p.y - 1.75).abs() - 1.60)))
+    let x = q.x - 1.38 + lean * 0.5
+    let cross2 = carve.low(rolled(carve.at3(q.z, p.y, x), 0.0, 1.75, 0.98).y.abs(), rolled(carve.at3(-q.z, p.y, x), 0.0, 1.75, 0.98).y.abs()) - 0.062
+    d = carve.low(d, carve.high(carve.high(cross2, x.abs() - 0.024), carve.high(q.z - 1.40, (p.y - 1.75).abs() - 1.60)))
+    // a ladder behind
+    let l = carve.at3(p.x, p.y, p.z - 1.62)
+    d = carve.low(d, bx(carve.at3(l.x.abs(), l.y, l.z), 0.24, 1.9, 0.0, 0.028, 1.95, 0.028, 0.006))
+    carve.low(d, carve.high(bx(l, 0.0, 1.9, 0.0, 0.24, 1.9, 0.020, 0.005), every(p.y, 0.32) - 0.022))
+}
+impl carve.Shape for Tower {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-1.9, -0.15, -1.9), carve.at3(1.9, 6.95, 1.9)) }
+    fn grain(f: Self) -> f32 { 0.0145 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(tower_wood(p), tower_tin(p)) * 0.9 }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.003 * noise(carve.at3(p.x, p.y * 0.4, p.z), 16.0, 201u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        if tower_tin(at.p) < tower_wood(at.p) { return old_paint(at, carve.V3.srgb(140u8, 134u8, 122u8), 0.8) }
+        old_wood(at, carve.V3.srgb(92u8, 78u8, 58u8))
+    }
+}

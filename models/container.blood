@@ -1,0 +1,29 @@
+/// A shipping container, 6 m long, 2.4 m wide, 2.6 m high. Pale paint, so the game can tint it.
+namespace models
+
+@derive(Copy)
+pub struct Container {}
+impl carve.Shape for Container {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-3.15, -0.1, -1.32), carve.at3(3.15, 2.72, 1.32)) }
+    fn grain(f: Self) -> f32 { 0.019 }
+    fn body(f: Self, p: carve.V3) -> f32 {
+        let q = carve.at3(p.x.abs(), p.y - 1.31, p.z.abs())
+        let wave = carve.held(every(p.x, 0.28) / 0.14 * 3.0 - 1.0, 0.0, 1.0)
+        let end = if p.x < 0.0 { carve.held(every(p.z, 0.28) / 0.14 * 3.0 - 1.0, 0.0, 1.0) * 0.036 } else { 0.036f32 }
+        let d = carve.high(q.z - 1.150 - 0.036 * wave, carve.high(q.x - 2.90 - end, q.y.abs() - 1.20)) * 0.6
+        // the frame
+        d = carve.low(d, bx(q, 2.95, 0.0, 1.15, 0.075, 1.29, 0.075, 0.02))
+        d = carve.low(d, bx(carve.at3(q.x, q.y.abs(), q.z), 0.0, 1.23, 1.17, 3.0, 0.065, 0.045, 0.015))
+        d = carve.low(d, bx(carve.at3(q.x, q.y.abs(), q.z), 2.97, 1.23, 0.0, 0.05, 0.065, 1.2, 0.015))
+        d = carve.low(d, bx(carve.at3(q.x, q.y.abs(), q.z), 2.95, 1.235, 1.15, 0.09, 0.070, 0.085, 0.012))
+        // the doors at +x: rods, hinges and handles
+        if p.x > 0.0 {
+            for z in [0.28f32, 0.78] { d = carve.low(d, carve.sdf_cylinder(q, carve.at3(2.975, -1.15, z), carve.at3(2.975, 1.15, z), 0.022)) }
+            d = carve.low(d, bx(q, 2.985, -0.12, 0.53, 0.014, 0.020, 0.26, 0.008))
+            d = carve.high(d, -bx(q, 2.95, 0.0, 0.0, 0.03, 1.15, 0.020, 0.004))
+        }
+        d
+    }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.005 * noise(p, 2.5, 103u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint { old_paint(at, carve.V3.srgb(196u8, 194u8, 186u8), 1.5) }
+}

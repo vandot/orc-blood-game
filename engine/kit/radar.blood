@@ -1,0 +1,55 @@
+/// A map with north or the viewer's heading at the top.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct Radar {
+    pub origin: Vec3 = Vec3 {}
+    pub yaw: f32 = 0.0
+    pub range: f32 = 40.0
+    pub radius: f32 = 12.0
+    pub rotate: bool = true
+    pub round: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub struct Blip {
+    /// HUD hundredths from the centre, right and down.
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    /// Metres above the map's origin.
+    pub above: f32 = 0.0
+    /// Outside the rim, even if the caller kept the full offset.
+    pub clamped: bool = false
+    pub valid: bool = false
+}
+
+pub fn Radar.project(r: Radar, target: Vec3, clamp_edge: bool) -> Blip {
+    let d = target.minus(r.origin)
+    if !d.is_finite() || !r.range.is_finite() || r.range <= 0.0 || !r.radius.is_finite() || r.radius <= 0.0 { return Blip {} }
+    if r.rotate && !r.yaw.is_finite() { return Blip {} }
+    let local = if r.rotate { d.level().turned(-r.yaw) } else { d.level() }
+    let dist = if r.round { local.length() } else { local.x.abs().max(local.z.abs()) }
+    let outside = dist > r.range
+    let span = if outside && clamp_edge { dist } else { r.range }
+    let dx = local.x / span * r.radius
+    let dy = local.z / span * r.radius
+    if !dist.is_finite() || !dx.is_finite() || !dy.is_finite() { return Blip {} }
+    Blip { dx, dy, above: d.y, clamped: outside, valid: true }
+}
+
+priv fn hit_bearing(at: Vec3, yaw: f32, source: Vec3) -> Option<f32> {
+    let d = source.minus(at)
+    if !d.is_finite() || !yaw.is_finite() || d.level().length() < 0.0001 { return .None }
+    let local = d.level().turned(-yaw)
+    .Some(std.f32.atan2(local.x, -local.z))
+}
+
+/// Radians from ahead, positive to the right. Zero also for an unknown direction.
+pub fn damage_angle(at: Vec3, yaw: f32, source: Vec3) -> f32 { hit_bearing(at, yaw, source) ?? 0.0 }
+
+/// Offset from .Middle. With no direction there is no offset.
+pub fn damage_offset(at: Vec3, yaw: f32, source: Vec3, ring_radius: f32) -> (f32, f32) {
+    if !ring_radius.is_finite() || ring_radius <= 0.0 { return (0.0, 0.0) }
+    let .Some(a) = hit_bearing(at, yaw, source) else { return (0.0, 0.0) }
+    (a.sin() * ring_radius, -a.cos() * ring_radius)
+}

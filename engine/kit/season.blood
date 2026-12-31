@@ -1,0 +1,160 @@
+/// Leaves that come loose from trees, turn and drift down with the wind, and lie on the ground. Worked out from the time, a seed and the season, so there is
+/// nothing to keep, a play comes out the same, and a game that doesn't call it pays nothing.
+///
+///     let trees = [kit.Shed { at: oak.at, reach: 6.5, low: 3.0, high: 11.0, season: g.season }]
+///     p.leaves_fall(g.seed, trees, kit.Thing { shape: .Model(LEAF), at: kit.Vec3 {} }, 300, { (x: f32, z: f32) -> f32 => g.land.height(x, z) })
+///     p.leaves_lie(g.seed, trees, kit.Thing { shape: .Model(LITTER), at: kit.Vec3 {} }, 300, { (x: f32, z: f32) -> f32 => g.land.height(x, z) })
+///
+/// The tree itself is a thing with `season`. The three take the same number, 0 to 1: 0 midwinter, 0.5 summer, 0.8 the height of autumn, 1 is 0 again.
+namespace kit
+
+/// A tree as far as its leaves go: where its foot is, how far its crown reaches to the side, and between which heights above its foot it has leaves. Metres.
+@derive(Copy, Eq, Show)
+pub struct Shed {
+    pub at: Vec3
+    pub reach: f32 = 6.0
+    pub low: f32 = 3.0
+    pub high: f32 = 11.0
+    pub season: f32 = 0.5
+    /// How richly it sheds. 1: as one tree of a wood. One that stands alone in a meadow may have 12: up to so many times the leaves in the air, and up to four
+    /// times the carpet. `many` still holds.
+    pub rich: f32 = 1.0
+}
+
+/// Leaves are looked for so far from the camera, metres.
+const FALL_FAR: f32 = 48.0
+const LIE_FAR: f32 = 46.0
+/// One patch of fallen leaves stands for a square of this side.
+pub const LITTER_SIDE: f32 = 2.0
+/// So many at most in one call, whatever a game asks for.
+pub const MOST_FALLING: u32 = 2000
+
+priv fn year(season: f32) -> f32 { if season.is_finite() { std.f32.rem_euclid(season, 1.0) } else { 0.5 } }
+/// A number for the n-th leaf of a tree on its m-th way down, whatever the seed is.
+priv fn leaf_seed(seed: u64, tree: u64, leaf: u64, round: u64) -> u64 { seed ^ std.rand.splitmix_mix(tree * 1000003 + leaf * 4099 + round * 268435399 + 1) }
+priv fn richness(t: Shed) -> f32 { if t.rich.is_finite() { t.rich.clamp(0.0, 20.0) } else { 1.0 } }
+/// How many leaves come down at this time of the year, 0 to 1.
+pub fn falling(season: f32) -> f32 { let s = year(season) ; soft(0.70, 0.81, s) * (1.0 - soft(0.87, 0.97, s)) }
+/// How much of the ground under a tree they cover, 0 to 1. They stay through the winter, and are gone when the new ones are out.
+pub fn lying(season: f32) -> f32 { let s = year(season) ; if s >= 0.5 { soft(0.71, 0.93, s) } else { 1.0 - soft(0.10, 0.36, s) } }
+
+/// Leaves in the air round the camera, at most `many`, each from a crown, and more of them when a gust goes through it. `leaf`: what one looks like, flat, its
+/// upper side up. `ground`: how high the ground is at x, z. They land there and lie for a while, until those of `leaves_lie` take their place.
+pub fn Picture.leaves_fall(mut p: Picture, seed: u64, trees: [Shed], leaf: Thing, many: u32, ground: (f32, f32) -> f32) {
+    if trees.is_empty() || many == 0 || !p.time.is_finite() { return }
+    let eye = p.camera.at
+    // near trees get more of them, and one that sheds nothing none
+    let shares = [if t.at.is_finite() && t.reach.is_finite() && t.low.is_finite() && t.high.is_finite() { falling(t.season) * richness(t) * t.reach.clamp(0.0, 20.0) * (1.0 - 0.92 * soft(6.0, FALL_FAR * 0.55, t.at.minus(eye).level().length() - t.reach)) * (1.0 - soft(FALL_FAR * 0.6, FALL_FAR, t.at.minus(eye).level().length() - t.reach)) } else { 0.0 } for t in trees]
+    let all = 0.0f32
+    for s in shares { all += s }
+    if !(all > 0.0) { return }
+    // a single tree doesn't take what thirty may
+    let each = (std.num.min(many, MOST_FALLING).to_f32() / all).min(34.0)
+    let way = p.wind.way.level().unit_or(RIGHT)
+    let blows = p.wind.strong.clamp(0.0, 4.0)
+    let full = p.things.len() + std.num.min(many, MOST_FALLING).to_u64()
+    for k in 0..trees.len() {
+        let t = trees[k]
+        let count = shares[k] * each
+        for i in 0..count.ceil().to_u32() {
+            // when there are fewer, because one walks on or the year does, the last ones get smaller and are gone: none goes out like a lamp
+            let there = (count - i.to_f32()).min(1.0)
+            let own = dice(leaf_seed(seed, k, i.to_u64(), 0), "a falling leaf")
+            // each goes round in a time of its own: comes loose, falls, lies, and begins anew somewhere else
+            let round = own.range_f32(13.0, 21.0)
+            let first = own.unit_f32()
+            let nth = (p.time / round + first).floor().max(0.0)
+            // the same number all the way down, so that nothing hangs on the last digit of the time
+            let born = (nth - first) * round
+            let age = p.time - born
+            let r = dice(leaf_seed(seed, k, i.to_u64(), nth.min(1000000.0).to_u64() + 1), "its way down")
+            // the gust in which it came loose
+            if r.unit_f32() > 0.35 + 0.65 * p.wind.at(t.at, born) / blows.max(0.05) && blows > 0.05 { continue }
+            // out of the crown's skin rather than its middle
+            let (a, up, out) = (r.range_f32(0.0, std.f32.TAU), r.unit_f32(), r.unit_f32().sqrt())
+            let wide = t.reach * (1.0 - (up * 1.6 - 0.6).max(0.0)).max(0.12).sqrt()
+            let from = vec3(t.at.x + a.cos() * wide * out, t.at.y + t.low + (t.high - t.low) * up, t.at.z + a.sin() * wide * out)
+            // even from a high tree it is down before its round is over
+            let falls = r.range_f32(0.75, 1.35).max((t.high + 2.0) / 9.5)
+            // it goes with the wind, faster the longer it is in it
+            let drift = way.times((0.25 + 1.5 * blows) * r.range_f32(0.6, 1.3))
+            // where the way down meets the ground, also on a slope
+            let lands = ((from.y - ground(from.x, from.z)) / falls).clamp(0.1, 10.5)
+            for _ in 0..4u32 { let there_ = from.plus(drift.times(lands)) ; lands = ((from.y - ground(there_.x, there_.z)) / falls).clamp(0.1, 10.5) }
+            let gone = age.min(lands)
+            let (swings, often, phase) = (r.range_f32(0.15, 0.55), r.range_f32(1.5, 2.9), r.range_f32(0.0, std.f32.TAU))
+            // the swing dies out as it comes to lie
+            let loose = (1.0 - soft(lands - 0.7, lands, age)) * soft(0.0, 0.6, age)
+            let w = gone * often + phase
+            let at = from.plus(drift.times(gone)).plus(vec3(swings * w.sin(), 0.0, swings * (w * 0.83 + 1.0).cos()).times(loose))
+            let floor = ground(at.x, at.z)
+            // at the end it lies on the ground, wherever its last swing has brought it
+            at.y = (from.y - falls * gone + 0.13 * (w * 2.0).cos() * loose).max(floor + 0.012)
+            at.y += (floor + 0.012 - at.y) * soft(lands - 0.7, lands, age)
+            if at.minus(eye).length() > FALL_FAR { continue }
+            // most rock like a boat, every fourth spins about its length
+            let yaw = phase * 3.0 + gone * r.range_f32(-1.8, 1.8)
+            let tip = if i % 4 == 0 { gone * r.range_f32(5.0, 9.0) * loose } else { 0.95 * w.cos() * loose }
+            let roll = 0.75 * (w * 1.27).sin() * loose
+            let turn = turn_about(UP, yaw).then(turn_about(AHEAD, tip)).then(turn_about(RIGHT, roll))
+            // it comes and goes small, where nobody looks: in the crown, and among others on the ground
+            let size = soft(0.0, 0.35, age) * (1.0 - soft(round - 1.2, round, age)) * r.range_f32(0.8, 1.15) * there
+            if size < 0.03 { continue }
+            if p.things.len() >= full { return }
+            p.add(Thing { at, turn, size: leaf.size.times(size), casts: false, season: 0.5, ..leaf })
+        }
+    }
+}
+
+/// The carpet under the trees, at most `many` patches round the camera. `litter`: a patch of leaves LITTER_SIDE metres wide, those that lie highest first to be
+/// seen: it comes up out of the ground as more fall. `ground` as in `leaves_fall`.
+pub fn Picture.leaves_lie(mut p: Picture, seed: u64, trees: [Shed], litter: Thing, many: u32, ground: (f32, f32) -> f32) {
+    if trees.is_empty() || many == 0 { return }
+    let eye = p.camera.at
+    if !(eye.is_finite() && eye.x.abs() < 100000.0 && eye.z.abs() < 100000.0) { return }
+    let lee = p.wind.way.level().unit_or(RIGHT).times(p.wind.strong.clamp(0.0, 1.0) * 2.2)
+    let (mid_x, mid_z, wide) = ((eye.x / LITTER_SIDE).floor().to_i32(), (eye.z / LITTER_SIDE).floor().to_i32(), (LIE_FAR / LITTER_SIDE).to_i32())
+    let left = std.num.min(many, MOST_FALLING)
+    // only those whose leaves can lie within reach
+    let near = [t for t in trees if t.at.is_finite() && t.reach.is_finite() && lying(t.season) > 0.0 && t.at.minus(eye).level().length() < LIE_FAR * 1.5 + t.reach * 1.6]
+    if near.is_empty() { return }
+    // in rings from the camera outwards: what there is no room for is what is farthest away
+    for ring in 0..wide + 1 { for i in -ring..ring + 1 { for k in -ring..ring + 1 {
+        if std.num.max(std.num.max(i, -i), std.num.max(k, -k)) != ring { continue }
+        let (cx, cz) = (mid_x + i, mid_z + k)
+        let r = dice(seed ^ ((cx + 100000).to_u64() * 1000003 + (cz + 100000).to_u64()), "litter")
+        let (x, z) = ((cx.to_f32() + r.range_f32(0.2, 0.8)) * LITTER_SIDE, (cz.to_f32() + r.range_f32(0.2, 0.8)) * LITTER_SIDE)
+        // behind the camera nothing of it is seen, and it throws no shadow
+        let d = vec3(x - eye.x, 0.0, z - eye.z)
+        let ahead = p.camera.ahead.level()
+        if ahead.length() > 0.5 && d.dot(ahead) < -LITTER_SIDE { continue }
+        // what a wood lays, and what a tree that sheds richly lays on top: each only as far as its own leaves go
+        let (base, extra) = (0.0f32, 0.0f32)
+        for t in near {
+            let off = vec3(x - t.at.x - lee.x, 0.0, z - t.at.z - lee.z).length() / t.reach.max(0.5)
+            if off < 1.55 {
+                let (w, rich) = (lying(t.season) * (1.0 - soft(0.55, 1.55, off)), richness(t).min(4.0))
+                base += w * rich.min(1.0)
+                extra += w * (rich - 1.0).max(0.0)
+            }
+        }
+        // three layers in a wood, up to twelve under a tree that sheds richly
+        let much = (base.min(1.0) + extra.min(3.0)) * r.range_f32(0.72, 1.0)
+        if much * 3.0 < 0.04 { continue }
+        let h = ground(x, z)
+        // it lies along the slope
+        let (e, w, n, s) = (ground(x + 0.6, z), ground(x - 0.6, z), ground(x, z + 0.6), ground(x, z - 0.6))
+        let up = vec3((w - e) / 1.2, 1.0, (s - n) / 1.2).unit_or(UP)
+        let axis = UP.cross(up)
+        let lean = if axis.length() > 0.001 { turn_about(axis.unit(), up.dot(UP).clamp(-1.0, 1.0).acos()) } else { Turn {} }
+        // over each other, each turned another way
+        for layer in 0..12u32 {
+            let there = (much * 3.0 - layer.to_f32()).clamp(0.0, 1.0)
+            let yaw = r.range_f32(0.0, std.f32.TAU)
+            if there < 0.04 { break }
+            if left == 0 { return }
+            left -= 1
+            p.add(Thing { at: vec3(x, h - 0.075 * (1.0 - there) + 0.004 * layer.to_f32(), z), turn: turn_about(UP, yaw).then(lean), casts: false, season: 0.5, ..litter })
+        }
+    } } }
+}

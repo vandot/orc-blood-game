@@ -1,0 +1,100 @@
+/// Timed effects, in tag order. Apply and read them before calling step.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub enum StackRule { Refresh, Stack, Ignore }
+
+@derive(Copy, Eq, Show)
+pub struct Effect {
+    pub tag: u32
+    pub left: u32
+    pub strength: f32 = 1.0
+    pub rule: StackRule = StackRule.Refresh
+    pub max_steps: u32 = 3600
+    pub max_strength: f32 = 10.0
+}
+
+@derive(Eq, Show)
+pub struct Statuses { priv items: Vec<Effect> = [] }
+
+pub fn statuses() -> Statuses { Statuses {} }
+
+priv fn Statuses.find(s: Statuses, tag: u32) -> Option<u64> {
+    s.items.view_of().find_index({ item => item.tag == tag })
+}
+
+pub fn Statuses.has(s: Statuses, tag: u32) -> bool { s.find(tag).is_some() }
+pub fn Statuses.left(s: Statuses, tag: u32) -> u32 {
+    if s.find(tag) is .Some(i) { s.items[i].left } else { 0 }
+}
+pub fn Statuses.strength(s: Statuses, tag: u32) -> f32 {
+    if s.find(tag) is .Some(i) { s.items[i].strength } else { 0.0 }
+}
+pub fn Statuses.active(s: Statuses) -> Vec<Effect> { s.items.clone() }
+pub fn Statuses.clear(mut s: Statuses, tag: u32) { s.items.retain { x => x.tag != tag } }
+pub fn Statuses.clear_all(mut s: Statuses) { s.items.clear() }
+
+/// At most 64 different tags, the same limit as on load. The new rule and limits win.
+pub fn Statuses.apply(mut s: Statuses, effect: Effect) {
+    let e = effect
+    e.left = std.num.min(e.left, e.max_steps)
+    if e.left == 0 { return }
+    if !e.max_strength.is_finite() || e.max_strength < 0.0 { e.max_strength = 0.0 }
+    if !e.strength.is_finite() { e.strength = 0.0 }
+    e.strength = e.strength.clamp(0.0, e.max_strength)
+    if s.find(e.tag) is .Some(i) {
+        let old = s.items[i]
+        match e.rule {
+            .Ignore => return,
+            .Refresh => {
+                e.left = std.num.min(e.max_steps, std.num.max(e.left, old.left))
+                e.strength = e.max_strength.min(e.strength.max(old.strength))
+            },
+            .Stack => {
+                e.left = std.num.min(e.max_steps.to_u64(), e.left.to_u64() + old.left.to_u64()).to_u32()
+                e.strength = (e.strength + old.strength).min(e.max_strength)
+            }
+        }
+        s.items[i] = e
+    } else if s.items.len() < 64 {
+        s.items.push(e)
+        s.items.sort_by { (a: Effect, b: Effect) -> std.Ordering => a.tag.cmp(b.tag) }
+    }
+}
+
+/// One step. Returns the tags that just ended, lowest first.
+pub fn Statuses.step(mut s: Statuses) -> Vec<u32> {
+    let expired: Vec<u32> = []
+    for e in mut s.items {
+        e.left -= 1
+        if e.left == 0 { expired.push(e.tag) }
+    }
+    if !expired.is_empty() { s.items.retain { e => e.left > 0 } }
+    expired
+}
+
+/// A prefix uses the letters, digits, underscores and dots of a save field.
+pub fn Statuses.save(s: Statuses, prefix: str, mut out: Save) {
+    // Save refuses an empty field name and reports it. Never write a partial save.
+    if prefix.is_empty() || prefix.len() > 52 { out.flag("", false) ; return }
+    out.counts("${prefix}.t", [e.tag.to_i64() for e in s.items])
+    out.counts("${prefix}.l", [e.left.to_i64() for e in s.items])
+    for i in 0..s.items.len() { out.number("${prefix}.s.$i", s.items[i].strength) }
+}
+
+/// A bad tag or time spoils the list. A bad strength loses just that entry.
+pub fn Statuses.load(mut s: Statuses, prefix: str, saved: Saved, max_items: u64, max_steps: u32, max_strength: f32) {
+    s.clear_all()
+    if prefix.is_empty() || prefix.len() > 52 || !max_strength.is_finite() { return }
+    let cap = std.num.min(64u64, max_items)
+    let .Some(tags) = saved.counts("${prefix}.t", cap, 0, std.u32.MAX.to_i64()) else { return }
+    let .Some(times) = saved.counts("${prefix}.l", cap, 1, max_steps.to_i64()) else { return }
+    if tags.len() != times.len() { return }
+    for i in 0..tags.len() {
+        if saved.number("${prefix}.s.$i", 0.0, max_strength) is .Some(strength) {
+            let left = times[i].to_u32()
+            let tag = tags[i].to_u32()
+            if !s.has(tag) { s.apply(Effect { tag, left, strength, max_steps: left, max_strength: strength }) }
+        }
+    }
+}

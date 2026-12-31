@@ -1,0 +1,71 @@
+/// An army lorry that burnt out, 6.2 m long, its cab to -z, on flat tyres.
+namespace models
+
+@derive(Copy)
+pub struct Truck {}
+priv fn wheel(q: carve.V3, z: f32, r: f32) -> f32 {
+    let c = carve.at3(q.x, q.y, q.z - z)
+    let d = carve.sdf_cylinder(c, carve.at3(0.84, r, 0.0), carve.at3(1.12, r, 0.0), r - 0.04) - 0.04
+    d = carve.high(d, -(carve.sdf_cylinder(c, carve.at3(1.06, r, 0.0), carve.at3(1.4, r, 0.0), r * 0.56)))
+    let hub = carve.sdf_cylinder(c, carve.at3(0.9, r, 0.0), carve.at3(1.12, r, 0.0), r * 0.24)
+    carve.low(d, hub)
+}
+priv fn truck_body(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), p.y, p.z)
+    // frame
+    let d = bx(q, 0.42, 0.78, 0.2, 0.07, 0.10, 2.85, 0.02)
+    // cab: a shell with holes for its windows
+    let cab = carve.high(bx(p, 0.0, 1.72, -1.95, 1.10, 0.86, 0.72, 0.09), (-p.z - 2.30) * 0.8 + (p.y - 1.9) * 0.45 - 0.05)
+    let inside = bx(p, 0.0, 1.78, -1.92, 1.02, 0.78, 0.64, 0.06)
+    let shell = carve.high(cab, -inside)
+    shell = carve.high(shell, -bx(q, 0.50, 2.08, -2.6, 0.42, 0.27, 0.5, 0.05))
+    shell = carve.high(shell, -bx(q, 1.1, 2.08, -1.92, 0.3, 0.26, 0.42, 0.05))
+    shell = carve.high(shell, -bx(p, 0.0, 2.08, -1.2, 0.6, 0.22, 0.3, 0.05))
+    d = carve.low(d, shell)
+    let door = carve.sdf_onion(bx(q, 1.09, 1.62, -1.92, 0.05, 0.72, 0.50, 0.03), 0.006)
+    d = carve.high(d, -carve.high(door, 0.0 - (q.x - 1.085)))
+    // bonnet, grille, bumper, lamps
+    d = carve.low(d, bx(p, 0.0, 1.22, -2.86, 0.86, 0.42, 0.42, 0.09))
+    d = carve.high(d, -carve.high(bx(p, 0.0, 1.18, -3.28, 0.55, 0.28, 0.06, 0.01), 0.022 - every(p.x, 0.10)))
+    d = carve.low(d, bx(p, 0.0, 0.76, -3.30, 1.12, 0.13, 0.08, 0.03))
+    d = carve.low(d, bx(q, 0.98, 1.13, -2.80, 0.17, 0.06, 0.52, 0.04))
+    d = carve.low(d, carve.sdf_cylinder(q, carve.at3(0.76, 1.12, -3.20), carve.at3(0.76, 1.12, -3.32), 0.115))
+    // bed with boards, one side fallen away; hoops without their cloth
+    d = carve.low(d, bx(p, 0.0, 1.10, 1.05, 1.16, 0.06, 2.05, 0.02))
+    let board = carve.high(bx(q, 1.13, 1.42, 1.05, 0.035, 0.30, 2.05, 0.01), 0.012 - every(p.y - 1.27, 0.20))
+    d = carve.low(d, carve.high(board, if p.x > 0.0 { p.z - 1.1 - 0.25 * noise(p, 3.0, 161u32) } else { -9.0 }))
+    d = carve.low(d, bx(p, 0.0, 1.45, -0.98, 1.16, 0.36, 0.04, 0.01))
+    for z in [-0.6f32, 0.5, 1.6, 2.7] {
+        let lean = 0.10 * (z * 3.0).sin()
+        let h = carve.at3(p.x - lean, p.y - 1.55, p.z - z - lean * (p.y - 1.5) * 0.8)
+        let hoop = carve.sdf_torus(carve.at3(h.x, h.z, h.y * 1.0), 1.10, 0.026)
+        d = carve.low(d, carve.high(hoop, -h.y))
+        d = carve.low(d, pill(carve.at3(h.x.abs(), h.y, h.z), (1.10, -0.45, 0.0), (1.10, 0.0, 0.0), 0.026))
+    }
+    d
+}
+priv fn truck_wheels(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), p.y, p.z)
+    let d = carve.low(wheel(q, -2.55, 0.50), carve.low(wheel(q, 1.15, 0.50), wheel(q, 2.30, 0.50)))
+    // flat below
+    carve.high(d, -0.02 - p.y)
+}
+impl carve.Shape for Truck {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-1.45, -0.1, -3.5), carve.at3(1.45, 2.85, 3.3)) }
+    fn grain(f: Self) -> f32 { 0.0135 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(truck_body(p), truck_wheels(p.sub(carve.at3(0.0, -0.05, 0.0)))) * 0.9 }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.006 * noise(p, 4.0, 162u32) + 0.0025 * noise(p, 20.0, 163u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        let ash = carve.held(0.5 + 1.1 * noise(p, 1.4, 164u32) + 0.4 * at.n.y, 0.0, 1.0)
+        if truck_wheels(p.sub(carve.at3(0.0, -0.05, 0.0))) < truck_body(p) {
+            return carve.Paint { color: carve.blend(carve.V3.srgb(38u8, 35u8, 32u8), carve.V3.srgb(118u8, 106u8, 92u8), ash * 0.6).mul(0.4 + 0.6 * at.open), rough: 0.95 }
+        }
+        let rust = carve.blend(carve.V3.srgb(92u8, 48u8, 28u8), carve.V3.srgb(152u8, 88u8, 50u8), carve.held(0.5 + 0.9 * noise(p, 6.0, 165u32), 0.0, 1.0))
+        let left = carve.ramp(0.10, 0.22, noise(p, 1.8, 166u32) - 0.25 * at.edge)
+        let c = carve.blend(rust, carve.V3.srgb(86u8, 94u8, 68u8), left)
+        c = carve.blend(c, carve.V3.srgb(46u8, 40u8, 36u8), carve.ramp(-0.05, 0.25, noise(p, 1.1, 167u32) + 0.18 * (p.y - 1.5)) * 0.8)
+        let dirt = carve.held((1.0 - at.open) * 0.9, 0.0, 0.8)
+        carve.Paint { color: carve.blend(carve.blend(c, carve.V3.srgb(32u8, 27u8, 24u8), dirt), carve.V3.srgb(150u8, 138u8, 120u8), 0.35 * carve.held(at.n.y, 0.0, 1.0) * ash), rough: 0.93 }
+    }
+}

@@ -1,0 +1,137 @@
+/// A sign that works with an aim ray, a pointer or focus keys.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct PanelHit {
+    pub u: f32
+    pub v: f32
+    pub far: f32
+    pub at: Vec3
+}
+
+pub struct PanelButton {
+    pub id: u32
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub label: str
+    pub enabled: bool = true
+}
+
+pub struct Panel3d {
+    pub at: Vec3
+    pub turn: Turn = Turn {}
+    pub wide: f32 = 0.8
+    pub high: f32 = 0.5
+    pub back: Color = Color { r: 22, g: 30, b: 42 }
+    pub button_color: Color = Color { r: 44, g: 60, b: 82 }
+    pub focus_color: Color = Color { r: 80, g: 165, b: 235 }
+    pub text_color: Color = Color { r: 230, g: 245, b: 255 }
+    pub glow: f32 = 1.1
+    pub focused: Option<u32> = .None
+    priv buttons: Vec<PanelButton> = []
+    priv by_ray: bool = false
+}
+
+pub fn panel3d(at: Vec3, turn: Turn, wide: f32, high: f32) -> Panel3d {
+    Panel3d { at, turn, wide, high }
+}
+
+/// From the top left, as fractions of the board. Invalid or full returns std.u32.MAX. A hair over the edge is rounding: seven sevenths are more than 1.
+pub fn Panel3d.button(mut p: Panel3d, x: f32, y: f32, w: f32, h: f32, label: str) -> u32 {
+    if p.buttons.len() >= 32 || !(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x + w <= 1.0001 && y + h <= 1.0001) {
+        return std.u32.MAX
+    }
+    let id = p.buttons.len().to_u32()
+    p.buttons.push(PanelButton { id, x, y, w, h, label: label.clone() })
+    id
+}
+
+pub fn Panel3d.set_label(mut p: Panel3d, id: u32, label: str) -> bool {
+    if id.to_u64() >= p.buttons.len() { return false }
+    p.buttons[id.to_u64()].label = label.clone()
+    true
+}
+
+pub fn Panel3d.set_enabled(mut p: Panel3d, id: u32, enabled: bool) -> bool {
+    if id.to_u64() >= p.buttons.len() { return false }
+    p.buttons[id.to_u64()].enabled = enabled
+    if !enabled && p.focused == .Some(id) { p.focused = .None }
+    true
+}
+
+priv fn Panel3d.valid(p: Panel3d) -> bool {
+    p.at.is_finite() && p.wide.is_finite() && p.high.is_finite() && p.wide > 0.0 && p.high > 0.0
+        && p.turn.x.is_finite() && p.turn.y.is_finite() && p.turn.z.is_finite() && p.turn.w.is_finite()
+}
+
+pub fn Panel3d.hit(p: Panel3d, ray: Ray, reach: f32, solids: [Solid]) -> Option<PanelHit> {
+    if !p.valid() || !ray.from.is_finite() || !ray.way.is_finite() || !reach.is_finite() || reach <= 0.0 { return .None }
+    let turn = p.turn.tidy()
+    let normal = turn.apply(vec3(0.0, 0.0, 1.0))
+    // whoever fills in a Ray by hand may have given it any length
+    let ray = Ray { from: ray.from, way: ray.way.unit() }
+    let slope = ray.way.dot(normal)
+    if slope >= -0.0001 { return .None }
+    let far = p.at.minus(ray.from).dot(normal) / slope
+    if !far.is_finite() || far < 0.0 || far > reach { return .None }
+    let at = ray.point(far)
+    let local = turn.back().apply(at.minus(p.at))
+    let (u, v) = (0.5 + local.x / p.wide, 0.5 - local.y / p.high)
+    if !(u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) { return .None }
+    // A board may be flush with its wall.
+    if far > 0.005 && ray.first(solids, far - 0.005).is_some() { return .None }
+    .Some(PanelHit { u, v, far, at })
+}
+
+priv fn Panel3d.cycle(p: Panel3d, forward: bool) -> Option<u32> {
+    let count = p.buttons.len()
+    if count == 0 { return .None }
+    let k = if forward { count - 1 } else { 0 }
+    if p.focused is .Some(id) && id.to_u64() < count { k = id.to_u64() }
+    for _ in 0..count {
+        k = if forward { (k + 1) % count } else { (k + count - 1) % count }
+        if p.buttons[k].enabled { return .Some(k.to_u32()) }
+    }
+    .None
+}
+
+pub fn Panel3d.step(mut p: Panel3d, ray: Ray, reach: f32, solids: [Solid], press: bool, prev: bool, next: bool) -> Option<u32> {
+    if p.hit(ray, reach, solids) is .Some(h) {
+        p.by_ray = true
+        p.focused = .None
+        for b in p.buttons {
+            if b.enabled && h.u >= b.x && h.u <= b.x + b.w && h.v >= b.y && h.v <= b.y + b.h {
+                p.focused = .Some(b.id)
+                break
+            }
+        }
+    } else if next != prev {
+        p.by_ray = false
+        p.focused = p.cycle(next)
+    } else if p.by_ray {
+        // A missed ray can no longer press the last button it saw. What the keys or the game chose stays.
+        p.by_ray = false
+        p.focused = .None
+    }
+    if press && p.focused is .Some(id) && id.to_u64() < p.buttons.len() && p.buttons[id.to_u64()].enabled {
+        return .Some(id)
+    }
+    .None
+}
+
+pub fn Panel3d.draw(panel: Panel3d, mut p: Picture) {
+    if !panel.valid() || !panel.glow.is_finite() { return }
+    let turn = panel.turn.tidy()
+    p.sign(Sign { at: panel.at, turn, wide: panel.wide, high: panel.high, back: .Some(panel.back), glow: panel.glow })
+    for b in panel.buttons {
+        let x = (b.x + b.w * 0.5 - 0.5) * panel.wide
+        let y = (0.5 - b.y - b.h * 0.5) * panel.high
+        let at = panel.at.plus(turn.apply(vec3(x, y, 0.002)))
+        let back = if !b.enabled { panel.button_color.mix(panel.back, 0.6) }
+            else if panel.focused == .Some(b.id) { panel.focus_color } else { panel.button_color }
+        p.sign(Sign { at, turn, wide: b.w * panel.wide, high: b.h * panel.high,
+            back: .Some(back), text: b.label.clone(), color: if b.enabled { panel.text_color } else { panel.text_color.mix(back, 0.6) }, glow: panel.glow })
+    }
+}

@@ -1,0 +1,81 @@
+/// Footprints and wheel tracks. Stamp on a footfall, step once per game step.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct PrintMark {
+    pub at: Vec3
+    pub way: Vec3
+    pub tag: u32
+    pub left: bool
+    pub left_steps: u32
+    pub strength: f32
+}
+
+@derive(Eq, Show)
+pub struct Trail {
+    priv prints: Vec<PrintMark> = []
+    priv cap: u64
+    priv life: u32
+    priv first: u64 = 0
+    priv count: u64 = 0
+    priv coat_tag: u32 = 0
+    priv coat_left: u32 = 0
+    priv coat_max: u32 = 0
+}
+
+pub fn trail(capacity: u64, life_steps: u32) -> Trail {
+    Trail { cap: std.num.min(512u64, std.num.max(1u64, capacity)), life: std.num.max(1u32, life_steps) }
+}
+
+pub fn Trail.coat(mut t: Trail, tag: u32, steps: u32) {
+    if steps == 0 { return }
+    t.coat_tag = tag
+    t.coat_left = steps
+    t.coat_max = steps
+}
+
+pub fn Trail.stamp(mut t: Trail, at: Vec3, way: Vec3, tag: u32, left: bool) -> bool {
+    if !at.is_finite() || !way.is_finite() { return false }
+    let m = PrintMark { at, way: way.level().unit_or(AHEAD), tag, left, left_steps: t.life, strength: 1.0 }
+    if t.coat_left > 0 {
+        m.tag = t.coat_tag
+        m.strength = t.coat_left.to_f32() / t.coat_max.to_f32()
+        t.coat_left -= 1
+    }
+    let i = (t.first + t.count) % t.cap
+    if i == t.prints.len() { t.prints.push(m) } else { t.prints[i] = m }
+    if t.count == t.cap { t.first = (t.first + 1) % t.cap } else { t.count += 1 }
+    true
+}
+
+pub fn Trail.step(mut t: Trail) {
+    // All prints live equally long, so only a run of the oldest can expire.
+    let expired = 0u64
+    for k in 0..t.count {
+        let i = (t.first + k) % t.cap
+        t.prints[i].left_steps -= 1
+        if t.prints[i].left_steps == 0 { expired += 1 }
+    }
+    t.first = (t.first + expired) % t.cap
+    t.count -= expired
+}
+
+priv fn Trail.faded(t: Trail, k: u64) -> PrintMark {
+    let m = t.prints[(t.first + k) % t.cap]
+    m.strength *= m.left_steps.to_f32() / t.life.to_f32()
+    m
+}
+
+/// Oldest first. Reading a print never wears it out.
+pub fn Trail.marks(t: Trail) -> Vec<PrintMark> { [t.faded(k) for k in 0..t.count] }
+
+pub fn Trail.seen_by(t: Trail, eyes: Eyes, at: Vec3, yaw: f32, solids: [Solid]) -> Option<PrintMark> {
+    for k in 0..t.count {
+        let m = t.faded(t.count - 1 - k)
+        // Both sight rays must end just above the floor.
+        if eyes.sees(at, yaw, Prey { at: m.at, high: 0.1 }, solids) { return .Some(m) }
+    }
+    .None
+}
+
+pub fn Trail.clear(mut t: Trail) { t = trail(t.cap, t.life) }

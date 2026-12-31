@@ -1,0 +1,26 @@
+/// A painted sky: a picture that the game brings, in place of the sky that the engine works out. One line in `about`:
+///
+///     kit.about("Meadow").sky("evening.jpg")
+///
+/// What one sees far off fades into the colours that the picture has at its horizon, on every side its own, so `p.haze` fits by itself.
+/// In `draw` it can be turned, made brighter, exchanged or faded out:
+///
+///     p.painted.yaw = kit.yaw_of(p.sun)          // the middle of the picture stands where the sun is
+///     p.painted.mix = d.day                      // by night the engine's own sky, with `let d = kit.daylight(g.hour, kit.Day {})`
+///
+/// A picture is one hour of one day: it doesn't follow `p.sun`, `p.sky` or `p.daylight`, and doesn't light the land. Choose sun, sky and
+/// horizon to go with it, and fade it out before the hour is another one.
+namespace kit
+
+/// Only heard where `about` names a picture with `.sky(..)`.
+@derive(Copy, Eq, Show)
+pub struct Painted {
+    /// Its number, in the order of `.sky(..)`.
+    pub map: u32 = 0
+    /// 1 only the picture, 0 only the engine's own sky; between, some of both.
+    pub mix: f32 = 1.0
+    /// 2 is twice as bright. 1: its white is as bright as a white wall in the sun.
+    pub bright: f32 = 1.0
+    /// Turns it round, radians: positive to the left, as a yaw. With 0 its middle stands ahead (-z).
+    pub yaw: f32 = 0.0
+}

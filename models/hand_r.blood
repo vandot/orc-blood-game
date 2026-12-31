@@ -1,0 +1,59 @@
+/// The player's right hand round a grip that stands at the origin, in a glove, with its sleeve.
+namespace models
+
+@derive(Copy)
+pub struct HandR {}
+
+priv fn chain(p: carve.V3, a: [(f32, f32, f32)], r: f32) -> f32 {
+    let d: f32 = 1.0
+    for k in 1..a.len() { d = carve.low(d, pill(p, a[k - 1], a[k], r)) }
+    d
+}
+/// A sleeve from the wrist on, with folds across it.
+priv fn sleeve_of(p: carve.V3, a: carve.V3, b: carve.V3, r: f32) -> f32 {
+    let way = b.sub(a)
+    let far = way.length()
+    let t = p.sub(a).dot(way) / (far * far)
+    let along = (t * 21.0 + 5.0 * noise(p, 9.0, 51u32)).sin()
+    let fold = (0.0022 * along + 0.0065 * noise(p, 13.0, 55u32)) * carve.ramp(0.05, 0.25, t)
+    let cuff = carve.sdf_capsule(p, a, a.add(way.mul(0.055)), r + 0.004)
+    carve.low(carve.sdf_capsule(p, a, b, r + 0.012 * carve.held(t, 0.0, 1.0)) - fold, cuff) * 0.8
+}
+priv fn right_glove(p: carve.V3) -> f32 {
+    let d = bx(p, 0.024, -0.004, 0.026, 0.017, 0.040, 0.027, 0.014)
+    for k in 0..3u64 {
+        let n = k.to_f32()
+        let y = 0.010 - 0.0225 * n
+        let z = 0.007 * n
+        d = carve.sdf_smin_cubic(d, chain(p, [(0.031, y, 0.010 + z), (0.027, y, -0.030 + z), (-0.004, y - 0.001, -0.040 + z), (-0.026, y - 0.002, -0.026 + z), (-0.027, y - 0.002, -0.004 + z)], 0.0108), 0.004)
+    }
+    d = carve.sdf_smin_cubic(d, chain(p, [(0.028, 0.034, 0.012), (0.027, 0.036, -0.030), (0.020, 0.030, -0.062)], 0.0100), 0.005)
+    d = carve.sdf_smin_cubic(d, chain(p, [(0.020, 0.022, 0.044), (-0.012, 0.036, 0.040), (-0.026, 0.034, 0.012), (-0.026, 0.026, -0.012)], 0.0118), 0.008)
+    // a hard piece over the knuckles
+    d = carve.sdf_smin_cubic(d, bx(p, 0.040, 0.000, -0.004, 0.006, 0.034, 0.013, 0.005), 0.003)
+    carve.sdf_smin_cubic(d, pill(p, (0.028, -0.010, 0.046), (0.050, -0.040, 0.120), 0.0290), 0.018)
+}
+priv fn right_sleeve(p: carve.V3) -> f32 { sleeve_of(p, carve.at3(0.052, -0.043, 0.125), carve.at3(0.135, -0.165, 0.46), 0.0390) }
+
+priv fn glove_paint(at: carve.Place, sleeve: bool) -> carve.Paint {
+    let weave = ((at.p.x + at.p.y) * 1900.0).sin() * ((at.p.z - at.p.y) * 1900.0).sin()
+    let patch = noise(at.p, 9.0, 52u32)
+    let dirt = carve.held((1.0 - at.open) * 1.0 + 0.3 * patch, 0.0, 0.8)
+    if sleeve {
+        // the player's own cloth: dusty blue grey, so nobody takes it for the enemy's green
+        let blot = noise(at.p, 17.0, 53u32)
+        let c = if blot > 0.10 { carve.V3.srgb(72u8, 80u8, 88u8) } else if blot < -0.12 { carve.V3.srgb(128u8, 126u8, 116u8) } else { carve.V3.srgb(98u8, 104u8, 107u8) }
+        return carve.Paint { color: carve.blend(c, c.mul(0.35), dirt).mul(0.94 + 0.08 * weave), rough: 0.93 }
+    }
+    let hard = at.p.x > 0.0395
+    let c = if hard { carve.V3.srgb(46u8, 46u8, 47u8) } else { carve.V3.srgb(112u8, 94u8, 70u8) }
+    let rubbed = carve.held(at.edge * 0.5 + 0.15 * patch, 0.0, 0.4)
+    carve.Paint { color: carve.blend(carve.blend(c, c.mul(0.32), dirt), carve.V3.srgb(170u8, 150u8, 120u8), rubbed).mul(0.96 + 0.05 * weave), rough: if hard { 0.5 } else { 0.84 } }
+}
+impl carve.Shape for HandR {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.06, -0.25, -0.10), carve.at3(0.21, 0.07, 0.54)) }
+    fn grain(f: Self) -> f32 { 0.0018 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(right_glove(p), right_sleeve(p)) }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.0006 * noise(p, 60.0, 54u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint { glove_paint(at, right_sleeve(at.p) < right_glove(at.p)) }
+}

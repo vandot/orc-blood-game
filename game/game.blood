@@ -1,0 +1,845 @@
+/// Iron Border. One soldier against the army of Drovania, a country that never was: from the border to the ministry, on foot.
+/// W, A, S and D run, the aim finds its mark by itself, K fires, L puts in a new magazine, J changes the weapon.
+///
+/// One wins when the tank before the ministry burns and nobody is left to defend it, and loses when hurt too often.
+/// Who falls begins again at the place where they fell, with the weapons found so far.
+///
+/// The rules are here; level.blood says where everything stands, arms.blood what the weapons do, foes.blood who is against us;
+/// picture.blood, hud.blood and heard.blood show and sound it.
+namespace game
+
+const LEFT: u32 = 0
+const RIGHT: u32 = 1
+const AHEAD: u32 = 2
+const BACK: u32 = 3
+const FIRE: u32 = 4
+const RELOAD: u32 = 5
+const SWAP: u32 = 6
+const RESTART: u32 = 7
+const BEGIN: u32 = 8
+
+const SWAP_STEPS: u32 = 22
+const HEALTH: f32 = 100.0
+const ARMOUR: f32 = 60.0
+/// So near nobody comes to the player, metres.
+const ROOM: f32 = 1.5
+/// How far the aim finds anybody, metres.
+const SIGHT: f32 = 46.0
+const NOBODY: u32 = 4294967295
+/// In place of a soldier's number: the tank.
+const THE_TANK: u32 = 4294967294
+
+pub struct Play {
+    seed: u64
+    detail: u32
+    state: kit.State = .Menu
+    /// Steps since the page was opened, and since the end.
+    /// It begins high, so that what happened "long ago" can have a number, too.
+    clock: u32 = 1000
+    ended: u32 = 0
+    ticks: u32 = 0
+    held: u32 = 0
+    place: u32 = 0
+    /// When this place was entered, and when each gate began to open. 0: it is shut.
+    entered: u32 = 1000
+    opened: [u32; 3] = [0, 0, 0]
+    ground: Layout
+    ways: kit.Ways
+    hero: kit.Walker
+    eyes: kit.FirstPerson
+    hit: kit.Impact = kit.Impact.new()
+    hp: f32 = HEALTH
+    armour: f32 = 0.0
+    /// The last time it hurt, from where, and how much of it still shows.
+    hurt: u32 = 0
+    hurt_from: kit.Vec3 = kit.Vec3 {}
+    pain: f32 = 0.0
+    /// Weapons: which are there, what is in them, which is in the hand.
+    has: [bool; 6] = [true, false, false, false, false, false]
+    rounds: [u32; 6] = [12, 32, 7, 30, 100, 1]
+    hand: u32 = 0
+    next: u32 = 0
+    /// Steps left of a change, a reload, and until the next shot.
+    swaps: u32 = 0
+    reloads: u32 = 0
+    waits: u32 = 0
+    /// How far the weapon is kicked back now, and when it last fired, hit and killed.
+    kick: f32 = 0.0
+    kick_was: f32 = 0.0
+    fired: u32 = 0
+    marked: u32 = 0
+    felled: u32 = 0
+    /// Who is aimed at, for how many steps out of sight, and whether the barrel points there.
+    target: u32 = NOBODY
+    lost: u32 = 0
+    on_it: bool = false
+    /// Where the way goes on, for the eyes when nobody is in sight.
+    guide: kit.Vec3 = kit.Vec3 {}
+    foes: Vec<Foe>
+    tank: Tank = Tank {}
+    loot: Vec<Loot>
+    got: u32 = 0
+    got_name: str = ""
+    /// Drums: the step in which each burst.
+    burst: Vec<u32>
+    air: Vec<Round> = []
+    shells: Vec<Shell> = []
+    seen: Vec<Seen> = []
+    dice: std.rand.Rng
+    kills: u32 = 0
+    falls: u32 = 0
+    beat: kit.Tempo
+    noise: Noises = Noises {}
+}
+
+/// `open`: so many gates stand open.
+fn begins(seed: u64, detail: u32, place: u32, open: u32, has: [bool; 6]) -> Play {
+    let ground = layout()
+    let opened: [u32; 3] = [0, 0, 0]
+    for n in 0..GATES { if n < open.to_u64() { opened[n] = 1 ; ground.solids[n + 1] = gate_solid(n, 1.0) } }
+    let (at, yaw) = entry(place)
+    let hero = kit.walker(at)
+    hero.steer.speed = 6.4
+    hero.steer.grip = 60.0
+    hero.step(kit.Vec3 {}, false, false, ground.solids)
+    let eyes = kit.first_person(hero, ground.solids)
+    eyes.yaw = yaw
+    eyes.lens = 66.0
+    eyes.jump_to(hero, ground.solids)
+    let ways = kit.ways(ground.solids, 0.45)
+    ways.reach = 110.0
+    let things = loot()
+    for l in mut things { if l.place < place { l.taken = true } }
+    let burst = [0u32 for _ in ground.drums]
+    let hand: u32 = 0
+    for k in 0..5u32 { if has[k.to_u64()] { hand = k } }
+    if hand == LMG && has[RIFLE.to_u64()] { hand = RIFLE }
+    Play {
+        seed, detail, place, opened, ground, ways, hero, eyes, has, hand, next: hand, foes: army(place), loot: things, burst
+        guide: at.plus(kit.way_of(yaw, 0.0).times(8.0)), dice: kit.dice(seed, "war"), beat: kit.tempo(104.0, 4)
+    }
+}
+
+impl kit.Game for Play {
+    fn about() -> kit.About { sounds(kit.about("Iron Border")
+        .model("pistol.glb").model("smg.glb").model("shotgun.glb").model("rifle.glb").model("lmg.glb").model("launcher.glb").model("hand_r.glb").model("hand_l.glb")
+        .model("wall.glb").model("barrier.glb").model("sandbags.glb").model("crate.glb").model("barrel.glb").model("container.glb").model("gate.glb").model("road.glb").model("yard.glb")
+        .model("house_a.glb").model("house_b.glb").model("truck.glb").model("hull.glb").model("turret.glb").model("hq.glb").model("tower.glb").model("medkit.glb").model("vest.glb").model("rubble.glb").model("oak.glb")
+        .action("left", ["KeyA"])
+        .action("right", ["KeyD"])
+        .action("ahead", ["KeyW"])
+        .action("back", ["KeyS"])
+        .action("fire", ["KeyK"])
+        .action("reload", ["KeyL"])
+        .action("swap", ["KeyJ"])
+        .action("restart", ["KeyR"])
+        .action("begin", ["Enter"])) }
+    fn figures() -> Vec<str> { ["soldier.glb"] }
+    fn meshes(level: u32) -> Vec<kit.Mesh> { own_shapes(level) }
+    fn start(seed: u64, level: u32) -> Self { begins(seed, level, 0, 0, [true, false, false, false, false, false]) }
+
+    fn step(mut g: Self, i: kit.Input, mut s: kit.Sound) {
+        g.clock += 1
+        g.held = i.now.held
+        if i.pressed(RESTART) && g.state != .Menu {
+            g = begins(g.seed, g.detail, 0, 0, [true, false, false, false, false, false])
+            g.state = .Playing
+            g.held = i.now.held
+            return
+        }
+        let on = i.pressed(FIRE) || i.pressed(BEGIN)
+        if g.state == .Lost && on && g.clock - g.ended > 45 { again(mut g, g.place, i) ; return }
+        if g.state == .Won && on && g.clock - g.ended > 150 { again(mut g, 0, i) ; return }
+        g.noise = Noises {}
+        if g.state == .Menu {
+            if on { g.state = .Playing ; g.entered = g.clock ; g.waits = 14 }
+            for f in mut g.foes { f.figure.step(f.body.at, f.way) }
+            heard(mut g, mut s)
+            return
+        }
+        let stood = g.hit.step(i)
+        if stood is .Some(now) { goes(mut g, now) }
+        heard(mut g, mut s)
+    }
+    fn state(g: Self) -> kit.State { g.state }
+    fn numbers(g: Self, mut n: kit.Numbers) {
+        n.place("hero", g.hero.at)
+        n.number("yaw", g.eyes.yaw)
+        n.number("hp", g.hp)
+        n.number("armour", g.armour)
+        n.count("place", g.place.to_i64())
+        n.count("left", alive(g).to_i64())
+        n.count("kills", g.kills.to_i64())
+        n.count("falls", g.falls.to_i64())
+        n.count("hand", g.hand.to_i64())
+        n.count("rounds", g.rounds[g.hand.to_u64()].to_i64())
+        n.flag("reloading", g.reloads > 0)
+        let owned: i64 = 0
+        for k in 0..6u64 { if g.has[k] { owned += 1 } }
+        n.count("owned", owned)
+        n.flag("aimed", g.on_it)
+        n.number("tank", g.tank.hp)
+        n.place("guide", g.guide)
+    }
+    fn auto(g: Self) -> Option<kit.Moves> { by_itself(g) }
+    fn draw(g: Self, mut p: kit.Picture) { shown(g, mut p) }
+    fn scenes() -> Vec<str> { ["street", "depot", "ministry", "tank"] }
+    fn scene(mut g: Self, name: str) {
+        let n: u32 = if name == "street" { 1 } else if name == "depot" { 2 } else { 3 }
+        g = begins(g.seed, g.detail, n, n, [true, true, n > 1, n > 1, n > 2, n > 2])
+        g.state = .Playing
+        if name == "tank" { g.tank.awake = true ; g.foes.clear() ; g.hand = LAUNCHER ; g.next = LAUNCHER }
+    }
+}
+
+/// From the border with nothing but a pistol, or another try at the place where one fell, with all that was found.
+fn again(mut g: Play, place: u32, i: kit.Input) {
+    let has: [bool; 6] = if !(g.state == .Lost && place == g.place) { [true, false, false, false, false, false] } else { g.has }
+    let retry = g.state == .Lost && place == g.place
+    let open = if retry && place < 3 && g.opened[place.to_u64()] != 0 { place + 1 } else { place }
+    let next = begins(g.seed, g.detail, place, open, has)
+    if retry {
+        // who fell stays down, and the tank keeps its holes: every try gets further
+        next.foes.clear()
+        for f in g.foes {
+            if !f.lives() { continue }
+            let again = soldier(f.kind, f.place, f.home)
+            again.holds = f.holds
+            again.late = f.late
+            next.foes.push(again)
+        }
+        next.tank.hp = g.tank.hp
+        next.tank.awake = g.tank.awake
+        if g.tank.fell != 0 { next.tank = Tank { ..g.tank } }
+    }
+    next.state = .Playing
+    next.clock = g.clock
+    next.entered = g.clock
+    next.held = i.now.held
+    next.waits = 14
+    if retry { next.falls = g.falls ; next.ticks = g.ticks ; next.kills = g.kills }
+    g = next
+}
+
+/// How many are left in the place where one is.
+fn alive(g: Play) -> u32 {
+    let n: u32 = 0
+    for f in g.foes { if f.lives() && f.place == g.place { n += 1 } }
+    if g.place == 3 && g.tank.fell == 0 { n += 1 }
+    n
+}
+fn chance(mut g: Play, from: f32, to: f32) -> f32 { g.dice.range_f32(from, to) }
+fn show(mut g: Play, look: Look, at: kit.Vec3, to: kit.Vec3, long: u32) {
+    if g.seen.len() >= 90 { return }
+    g.seen.push(Seen { look, at, to, born: g.clock, long, seed: g.clock.to_u64() * 64 + g.seen.len() })
+}
+/// The middle of the player's body, for whoever aims at it.
+fn heart(g: Play) -> kit.Vec3 { g.hero.at.plus(kit.vec3(0.0, 1.25, 0.0)) }
+
+/// One step of the game.
+fn goes(mut g: Play, i: kit.Input) {
+    let playing = g.state == .Playing
+    if playing { g.ticks += 1 }
+    gates(mut g)
+    let want = if playing { kit.wish(i.axis(LEFT, RIGHT), i.axis(BACK, AHEAD), g.eyes.yaw) } else { kit.Vec3 {} }
+    // nobody walks through anybody
+    for f in g.foes {
+        if !f.lives() { continue }
+        let d = f.body.at.minus(g.hero.at)
+        if d.y.abs() > 1.5 || d.level().length() > ROOM { continue }
+        let way = d.level().unit()
+        want = want.minus(way.times(want.dot(way).max(0.0)))
+    }
+    g.hero.step(want, false, false, g.ground.solids)
+    if g.state == .Lost { g.eyes.high = 0.45 }
+    looks(mut g)
+    g.eyes.step(g.hero, 0.0, 0.0, g.ground.solids)
+    g.noise.stepped = g.eyes.stepped
+    if playing { arms(mut g, i) ; finds(mut g) }
+    g.kick_was = g.kick
+    g.kick *= 0.80
+    soldiers(mut g)
+    drives(mut g)
+    flies(mut g)
+    g.pain *= 0.965
+    // wounds close a little by themselves, never all the way
+    if playing && g.hp > 0.0 && g.hp < 40.0 && g.clock - g.hurt > 260 { g.hp = (g.hp + 0.10).min(40.0) }
+    let now = g.clock
+    g.seen.retain { v => now - v.born < v.long }
+    if playing && g.hp <= 0.0 {
+        g.state = .Lost
+        g.ended = g.clock
+        g.falls += 1
+        g.hit.lands(1.2)
+        g.noise.lost = true
+    }
+    if g.state == .Playing && g.place == 3 && alive(g) == 0 && g.clock - g.tank.fell > 100 {
+        g.state = .Won
+        g.ended = g.clock
+        g.noise.won = true
+    }
+}
+
+/// A gate opens when nobody is left before it. Beyond it a new place begins.
+fn gates(mut g: Play) {
+    for n in 0..GATES {
+        if g.opened[n] == 0 {
+            if g.place.to_u64() == n && g.clock - g.entered > 60 && alive(g) == 0 {
+                g.opened[n] = g.clock
+                g.noise.gate = true
+                let _ = g.ways.replace_solid(n + 1, gate_solid(n, 1.0))
+                g.lost = 1000
+                rush(mut g)
+            }
+        } else if g.clock - g.opened[n] <= 110 {
+            g.ground.solids[n + 1] = gate_solid(n, kit.soft(0.0, 1.0, (g.clock - g.opened[n]).to_f32() / 110.0))
+        }
+    }
+    let at = g.hero.at
+    let through = if g.place == 0 { at.z < -41.0 } else if g.place == 1 { at.x > 10.0 } else if g.place == 2 { at.z < -97.4 } else { false }
+    if through {
+        g.place += 1
+        g.entered = g.clock
+        // whoever is still behind comes after
+        for f in mut g.foes { if f.lives() && f.place < g.place { f.place = g.place } }
+        if g.place == 3 { g.tank.awake = true }
+    }
+}
+
+/// Three of those behind an open gate come running through it.
+fn rush(mut g: Play) {
+    let n: u32 = 0
+    for f in mut g.foes {
+        if f.place != g.place + 1 || f.holds || f.late || n > 2 { continue }
+        n += 1
+        f.place = g.place
+        f.awake = true
+    }
+}
+
+/// How well a place in the world can be aimed at from here: metres, and more of them for each radian it lies aside. None if a wall is before it.
+fn worth(g: Play, eye: kit.Vec3, at: kit.Vec3, own: u64) -> Option<f32> {
+    let d = at.minus(eye)
+    let far = d.length()
+    if far > SIGHT { return .None }
+    if kit.ray(eye, d).first(g.ground.solids, far - 0.05) is .Some(h) { if h.which != own { return .None } }
+    let aside = kit.turn_between(g.eyes.yaw, kit.yaw_of(d)).abs()
+    .Some(far + 7.0 * aside)
+}
+fn aimed_at(g: Play, who: u32) -> kit.Vec3 { if who == THE_TANK { g.tank.at.plus(kit.vec3(0.0, 1.75, 0.0)) } else { g.foes[who.to_u64()].chest() } }
+
+/// Finds whom to aim at and turns the eyes there. With nobody in sight they look along the way that goes on.
+fn looks(mut g: Play) {
+    let eye = g.eyes.ray().from
+    if g.state != .Playing { g.target = NOBODY ; g.on_it = false ; return }
+    // who is aimed at stays so, behind a corner for a moment, too
+    let keep = false
+    if g.target == THE_TANK { keep = g.tank.fell == 0 } else if g.target != NOBODY { keep = g.foes[g.target.to_u64()].lives() }
+    if keep {
+        let own = if g.target == THE_TANK { TANK_AT } else { 9999u64 }
+        if worth(g, eye, aimed_at(g, g.target), own) is .Some(_) { g.lost = 0 } else { g.lost += 1 ; if g.lost > 14 { keep = false } }
+    }
+    if !keep {
+        if g.target != NOBODY { g.lost = 0 } else { g.lost += 1 }
+        g.target = NOBODY
+    }
+    // look about for a better one now and then, at once when there is none
+    if !keep || g.clock % 20 == 0 {
+        let best: f32 = 1.0e9
+        let found = NOBODY
+        for k in 0..g.foes.len() {
+            if !g.foes[k].lives() || g.foes[k].place != g.place { continue }
+            let who = k.to_u32()
+            if worth(g, eye, g.foes[k].chest(), 9999) is .Some(w) {
+                let w = w - (if who == g.target { 6.0f32 } else { 0.0 }) - (if g.foes[k].awake { 5.0f32 } else { 0.0 })
+                if w < best { best = w ; found = who }
+            }
+        }
+        if g.tank.awake && g.tank.fell == 0 && g.place == 3 {
+            // the tank is large and patient: soldiers who are near come first
+            if worth(g, eye, aimed_at(g, THE_TANK), TANK_AT) is .Some(w) { if w + (if g.hand == LAUNCHER { -4.0f32 } else { 10.0 }) < best { found = THE_TANK } }
+        }
+        if found != NOBODY { g.target = found ; g.lost = 0 }
+    }
+    if g.target == NOBODY && g.clock % 10 == 0 { g.guide = leads(g) }
+    let (to, fast) = if g.target != NOBODY { (aimed_at(g, g.target), true) } else { (kit.vec3(g.guide.x, eye.y - 0.1, g.guide.z), false) }
+    let d = to.minus(eye)
+    let level = d.level().length()
+    if !fast && (level < 1.2 || g.lost < 24) { g.on_it = false ; return }
+    let (yaw, tilt) = (kit.turn_between(g.eyes.yaw, kit.yaw_of(d)), std.f32.atan2(d.y, level.max(0.1)) - g.eyes.tilt)
+    let (k, most) = if fast { (0.24f32, 0.115f32) } else { (0.07f32, 0.045f32) }
+    g.eyes.yaw += (yaw * k).clamp(-most, most)
+    g.eyes.tilt = (g.eyes.tilt + (tilt * k).clamp(-most, most)).clamp(-1.0, 1.0)
+    // near ones fill more of the view
+    g.on_it = fast && g.lost == 0 && yaw.abs() < 0.03 + 0.5 / level.max(1.0) && tilt.abs() < 0.12
+}
+
+/// The way that goes on: to the nearest soldier who is left here, or else through the gate. The map leads to the player, so it is
+/// followed backwards, from there until it is near.
+fn leads(g: Play) -> kit.Vec3 {
+    let goal: Option<kit.Vec3> = .None
+    let best: f32 = 1.0e9
+    for f in g.foes {
+        if !f.lives() || f.place != g.place || f.holds || (f.late && !f.awake) { continue }
+        let d = f.body.at.far_from(g.hero.at) - (if f.awake { 12.0f32 } else { 0.0 })
+        if d < best { best = d ; goal = .Some(f.body.at) }
+    }
+    if goal is .None {
+        let next: [kit.Vec3; 4] = [kit.vec3(0.0, 0.0, -44.5), kit.vec3(13.0, 0.0, -80.0), kit.vec3(48.0, 0.0, -100.5), kit.vec3(48.0, 0.0, -124.0)]
+        let n = g.place.to_u64()
+        goal = .Some(if n < GATES && g.opened[n] == 0 { let (at, yaw) = gate_place(n) ; at.plus(kit.vec3(0.0, 0.0, 1.0).turned(if n == 1 { -yaw } else { 0.0 }).times(1.6)) } else { next[n] })
+    }
+    let at = goal ?? g.hero.at
+    if g.ways.far(at).is_none() { return at }
+    for _ in 0..420u32 {
+        if at.minus(g.hero.at).level().length() < 4.5 { break }
+        let way = g.ways.from(at)
+        if way.length() < 0.5 { break }
+        at = at.plus(way.times(0.35))
+    }
+    at
+}
+
+/// Weapons: change, reload, fire.
+fn arms(mut g: Play, i: kit.Input) {
+    if g.waits > 0 { g.waits -= 1 }
+    if g.swaps > 0 {
+        g.swaps -= 1
+        if g.swaps == SWAP_STEPS / 2 { g.hand = g.next }
+        return
+    }
+    if i.pressed(SWAP) {
+        for k in 1..KINDS {
+            let n = (g.hand + k) % KINDS
+            if g.has[n.to_u64()] { takes_up(mut g, n) ; break }
+        }
+        if g.swaps > 0 { return }
+    }
+    let a = arm(g.hand)
+    let h = g.hand.to_u64()
+    if g.reloads > 0 {
+        g.reloads -= 1
+        if g.reloads == 0 { g.rounds[h] = a.mag ; g.noise.loaded = true }
+        return
+    }
+    if i.pressed(RELOAD) && g.rounds[h] < a.mag { g.reloads = a.reload ; g.noise.unloaded = true ; return }
+    if g.waits > 0 || !i.holds(FIRE) { return }
+    if g.rounds[h] == 0 {
+        if i.pressed(FIRE) { g.noise.dry = true }
+        return
+    }
+    g.rounds[h] -= 1
+    g.waits = a.rate
+    g.fired = g.clock
+    g.kick = (g.kick + a.kick).min(1.3)
+    g.noise.shot = .Some(g.hand)
+    // whoever is near hears it
+    for f in mut g.foes { if f.place == g.place && !f.late && f.body.at.far_from(g.hero.at) < 24.0 { f.awake = true } }
+    let sight = g.eyes.ray()
+    let way = if g.on_it { aimed_at(g, g.target).minus(sight.from).unit() } else { sight.way }
+    let muzzle = barrel(g)
+    if g.hand == LAUNCHER {
+        g.shells.push(Shell { at: sight.from.plus(way.times(0.9)), way: way.times(34.0), ours: true })
+        show(mut g, .Dust, sight.from.minus(way.times(0.8)), kit.UP, 40)
+        return
+    }
+    let right = way.cross(kit.UP).unit()
+    let up = right.cross(way)
+    for n in 0..a.pellets {
+        let (x, y) = (chance(mut g, -1.0, 1.0) * a.spread, chance(mut g, -1.0, 1.0) * a.spread)
+        strikes(mut g, sight.from, way.plus(right.times(x)).plus(up.times(y)).unit(), a.hurt, muzzle, n)
+    }
+    show(mut g, .Case, muzzle.minus(way.times(0.35)), right.times(1.6).plus(kit.UP.times(1.9)).plus(way.times(chance(mut g, -0.4, 0.2))), 40)
+}
+fn takes_up(mut g: Play, n: u32) {
+    if n == g.hand { return }
+    g.next = n
+    g.swaps = SWAP_STEPS
+    g.reloads = 0
+    g.noise.swapped = true
+}
+/// About where the muzzle is, for light and smoke. The picture has its exact place.
+fn barrel(g: Play) -> kit.Vec3 {
+    let r = g.eyes.ray()
+    let a = arm(g.hand)
+    let right = r.way.cross(kit.UP).unit()
+    r.from.plus(right.times(a.at.x)).plus(right.cross(r.way).times(a.at.y + a.muzzle.y)).plus(r.way.times(-a.at.z - a.muzzle.z))
+}
+
+/// One of the player's rounds, from the eye straight to what it hits first.
+fn strikes(mut g: Play, eye: kit.Vec3, way: kit.Vec3, hurt: f32, muzzle: kit.Vec3, n: u32) {
+    let r = kit.ray(eye, way)
+    let wall = r.first(g.ground.solids, 90.0)
+    let far = if wall is .Some(h) { h.far } else { 90.0 }
+    let who = NOBODY
+    for k in 0..g.foes.len() {
+        if !g.foes[k].lives() || g.foes[k].place > g.place { continue }
+        if r.hits(g.foes[k].target()) is .Some(h) { if h.far < far { far = h.far ; who = k.to_u32() } }
+    }
+    let at = r.point(far)
+    if n < 3 { show(mut g, .Streak, muzzle, at, 4) }
+    if who != NOBODY {
+        show(mut g, .Cloth, at, way.times(-1.0), 30)
+        wounds(mut g, who.to_u64(), hurt * (if far > 26.0 && g.hand == SHOTGUN { 0.45 } else { 1.0 }))
+        return
+    }
+    let .Some(h) = wall else { return }
+    if h.which == TANK_AT {
+        show(mut g, .Sparks, at, h.normal, 26)
+        dents(mut g, hurt * 0.42)
+        return
+    }
+    if h.which >= DRUM_AT && h.which < DRUM_AT + g.burst.len() { bursts(mut g, h.which - DRUM_AT) ; return }
+    if n < 5 { show(mut g, if h.which >= 1 && h.which <= GATES { .Sparks } else { .Dust }, at, h.normal, 44) }
+}
+fn wounds(mut g: Play, k: u64, hurt: f32) {
+    if !g.foes[k].lives() { return }
+    g.foes[k].hp -= hurt
+    g.foes[k].awake = true
+    g.foes[k].late = false
+    g.marked = g.clock
+    g.noise.struck = .Some(g.foes[k].body.at)
+    if g.foes[k].hp <= 0.0 {
+        g.foes[k].fell = g.clock
+        g.foes[k].doing = .Waits
+        g.felled = g.clock
+        g.kills += 1
+        g.noise.fell = .Some(g.foes[k].body.at)
+        return
+    }
+    // a hit spoils their aim, a gunner in plates doesn't care
+    if g.foes[k].kind != 2 && g.clock - g.foes[k].hurt > 50 {
+        g.foes[k].hurt = g.clock
+        if g.foes[k].doing != .Moves { g.foes[k].doing = .Moves ; g.foes[k].left = 34 }
+    }
+}
+fn dents(mut g: Play, hurt: f32) {
+    if g.tank.fell != 0 { return }
+    g.tank.hp -= hurt
+    g.tank.hurt = g.clock
+    g.marked = g.clock
+    g.noise.clang = .Some(g.tank.at)
+    if g.tank.hp > 0.0 { return }
+    g.tank.hp = 0.0
+    g.tank.fell = g.clock
+    g.tank.aims = 0
+    g.felled = g.clock
+    g.kills += 1
+    let at = g.tank.at
+    show(mut g, .Blast, at.plus(kit.vec3(0.0, 1.6, 0.0)), kit.UP, 110)
+    show(mut g, .Blast, at.plus(kit.vec3(1.6, 1.2, 0.4)), kit.UP, 100)
+    g.noise.boom = .Some(at)
+    g.hit.lands(1.5)
+}
+fn bursts(mut g: Play, n: u64) {
+    if g.burst[n] != 0 { return }
+    g.burst[n] = g.clock
+    let at = g.ground.drums[n]
+    g.ground.solids[DRUM_AT + n] = kit.block(kit.vec3(0.0, -60.0, 0.0), kit.vec3(1.0, 1.0, 1.0))
+    let _ = g.ways.remove_solid(DRUM_AT + n)
+    blasts(mut g, at.plus(kit.vec3(0.0, 0.5, 0.0)), 4.6, 120.0, 34.0)
+}
+/// Something goes off: soldiers, the player, the tank and drums near by feel it, but not through a wall.
+fn blasts(mut g: Play, at: kit.Vec3, wide: f32, hurt: f32, us: f32) {
+    show(mut g, .Blast, at, kit.UP, 100)
+    g.noise.boom = .Some(at)
+    let near = at.plus(kit.vec3(0.0, 0.35, 0.0))
+    for k in 0..g.foes.len() {
+        if !g.foes[k].lives() || g.foes[k].place != g.place { continue }
+        let far = g.foes[k].chest().far_from(near)
+        if far < wide && kit.can_see(near, g.foes[k].chest(), g.ground.solids) { wounds(mut g, k, hurt * (1.15 - far / wide).min(1.0)) }
+    }
+    let far = heart(g).far_from(near)
+    if far < wide && kit.can_see(near, heart(g), g.ground.solids) { feels(mut g, us * (1.15 - far / wide).min(1.0), at) }
+    g.hit.lands((0.8 - far * 0.035).max(0.0))
+    for n in 0..g.burst.len() { if g.burst[n] == 0 && g.ground.drums[n].far_from(at) < wide * 0.7 { bursts(mut g, n) } }
+}
+/// The player is hurt. Plates take a good half of it until they are gone.
+fn feels(mut g: Play, hurt: f32, from: kit.Vec3) {
+    if g.state != .Playing { return }
+    let kept = (hurt * 0.55).min(g.armour)
+    g.armour -= kept
+    g.hp -= hurt - kept
+    g.hurt = g.clock
+    g.hurt_from = from
+    g.pain = (g.pain + hurt * 0.035).min(1.0)
+    g.noise.ouch = true
+}
+
+/// Weapons, dressings and vests are taken by walking over them. What one can't use stays.
+fn finds(mut g: Play) {
+    for n in 0..g.loot.len() {
+        let l = g.loot[n]
+        if l.taken || l.at.minus(g.hero.at).level().length() > 1.25 { continue }
+        if l.model == MEDKIT {
+            if g.hp > HEALTH - 1.0 { continue }
+            g.hp = (g.hp + 45.0).min(HEALTH)
+            g.got_name = "FIRST AID"
+        } else if l.model == VEST {
+            if g.armour > ARMOUR - 1.0 { continue }
+            g.armour = ARMOUR
+            g.got_name = "BODY ARMOUR"
+        } else {
+            g.has[l.model.to_u64()] = true
+            g.rounds[l.model.to_u64()] = arm(l.model).mag
+            g.got_name = arm_name(l.model)
+            takes_up(mut g, l.model)
+        }
+        g.loot[n].taken = true
+        g.got = g.clock
+        g.noise.took = true
+    }
+}
+
+/// All soldiers of the place where one is.
+fn soldiers(mut g: Play) {
+    if g.clock % 9 == 0 { g.ways.lead_to(g.hero.at) }
+    let left = alive(g)
+    let busy: u32 = 0
+    let places: Vec<kit.Vec3> = []
+    for f in g.foes {
+        if f.lives() && (f.doing == .Aims || f.doing == .Fires) { busy += 1 }
+        // who is dead or elsewhere takes no room
+        places.push(if f.lives() && f.place == g.place { f.body.at } else { kit.vec3(0.0, -200.0 - 3.0 * places.len().to_f32(), 0.0) })
+    }
+    let room = kit.apart_all(0.5, places)
+    let you = heart(g)
+    for k in 0..g.foes.len() {
+        if g.foes[k].place != g.place && g.foes[k].lives() {
+            let (at, way) = (g.foes[k].body.at, g.foes[k].way)
+            g.foes[k].figure.step(at, way)
+            continue
+        }
+        if !g.foes[k].lives() {
+            let since = g.clock - g.foes[k].fell
+            if since < 700 {
+                g.foes[k].figure.play_once("Fall")
+                // at last the ground takes them
+                if since > 610 { g.foes[k].body.at.y -= 0.007 }
+                let (at, way) = (g.foes[k].body.at, g.foes[k].way)
+                g.foes[k].figure.step(at, way)
+            }
+            continue
+        }
+        let d = you.minus(g.foes[k].body.at).level()
+        let far = d.length()
+        if (g.clock + k.to_u32() * 3) % 8 == 0 {
+            g.foes[k].sees = far < 48.0 && kit.can_see(g.foes[k].body.at.plus(kit.vec3(0.0, 1.5, 0.0)), you, g.ground.solids)
+            if g.foes[k].late { g.foes[k].awake = g.tank.hp < TANK_HP * 0.6 }
+            else if !g.foes[k].awake {
+                let near = g.foes[k].sees && far < 25.0
+                g.foes[k].awake = near || (left <= 3 && g.clock - g.entered > 240) || g.clock - g.entered > 1500
+            }
+        }
+        let go = kit.Vec3 {}
+        if !g.foes[k].awake || g.state != .Playing {
+            g.foes[k].doing = .Waits
+        } else {
+            if g.foes[k].left > 0 { g.foes[k].left -= 1 }
+            let done = g.foes[k].left == 0
+            let kind = g.foes[k].kind
+            match g.foes[k].doing {
+                .Waits => {
+                    g.foes[k].doing = .Moves
+                    g.foes[k].left = 12 + g.dice.below(40).to_u32()
+                }
+                .Moves => {
+                    let near: f32 = if kind == 1 { 8.0 } else { 15.0 }
+                    if !g.foes[k].holds {
+                        if !g.foes[k].sees || far > near + 6.0 { go = g.ways.from(g.foes[k].body.at) }
+                        else {
+                            let aside = d.unit().cross(kit.UP).times(g.foes[k].side)
+                            go = aside.plus(d.unit().times(if far > near { 0.4 } else if far < near * 0.55 { -0.7 } else { 0.0 })).unit()
+                            if g.foes[k].body.bumped { g.foes[k].side = -g.foes[k].side }
+                        }
+                    }
+                    if done && g.foes[k].sees && far < 38.0 && busy < (if g.place == 0 { 2 } else if g.place == 1 { 3 } else { 4 }) && g.clock - g.entered > 70 {
+                        g.foes[k].doing = .Aims
+                        g.foes[k].left = if kind == 1 { 26 } else if kind == 2 { 46 } else { 36 }
+                        busy += 1
+                    }
+                }
+                .Aims => if done {
+                    g.foes[k].doing = .Fires
+                    g.foes[k].left = 1
+                    g.foes[k].shots = if kind == 0 { 3 } else if kind == 1 { 6 } else { 12 }
+                    // some lead the runner, some don't
+                    let lead = chance(mut g, 0.0, 1.0) * far / ROUND_FAST
+                    g.foes[k].miss = g.hero.steer.velocity.times(lead)
+                }
+                .Fires => if done {
+                    g.foes[k].left = if kind == 0 { 8 } else { 6 }
+                    g.foes[k].shots -= 1
+                    let from = g.foes[k].muzzle()
+                    let off: f32 = 0.24 + far * 0.022
+                    let to = you.plus(g.foes[k].miss).plus(kit.vec3(chance(mut g, -off, off), chance(mut g, -off, off) * 0.7, chance(mut g, -off, off)))
+                    g.air.push(Round { at: from, way: to.minus(from).unit(), hurt: (if kind == 0 { 7.0f32 } else if kind == 1 { 5.0 } else { 6.0 }) * (if g.place == 0 { 0.7 } else { 1.0 }) })
+                    g.foes[k].fired = g.clock
+                    g.noise.enemy = .Some((from, kind))
+                    if g.foes[k].shots == 0 {
+                        g.foes[k].doing = .Moves
+                        // at the checkpoint they take their time, for whoever is new to this
+                        g.foes[k].left = (if g.place == 0 { 110 } else { 50 }) + g.dice.below(70).to_u32()
+                        if g.dice.below(2) == 0 { g.foes[k].side = -g.foes[k].side }
+                    }
+                }
+            }
+        }
+        let stands = g.foes[k].holds
+        let pace: f32 = if g.foes[k].sees { 0.72 } else { 1.0 }
+        let aside = if stands { kit.vec3(0.0, 0.0, 0.0) } else { room[k].times(0.6) }
+        let free = go.times(pace).plus(aside).at_most(1.0)
+        // whoever has come too near steps back, whatever they do
+        if far < ROOM + 0.9 && !stands { free = d.unit().times(-1.0) }
+        g.foes[k].body.step(free, false, false, g.ground.solids)
+        let speed = g.foes[k].body.steer.velocity.level().length()
+        if speed > 0.4 && !(g.foes[k].doing == .Aims || g.foes[k].doing == .Fires) && !g.foes[k].sees { g.foes[k].way = g.foes[k].body.steer.velocity.level().unit_or(g.foes[k].way) }
+        else if g.foes[k].awake && far > 0.5 { g.foes[k].way = d.unit() }
+        let (at, way, awake) = (g.foes[k].body.at, g.foes[k].way, g.foes[k].awake)
+        if g.foes[k].hurt != 0 && g.clock - g.foes[k].hurt < 28 { g.foes[k].figure.act("Hit", g.clock - g.foes[k].hurt) }
+        else if speed > 2.3 { g.foes[k].figure.stride("Run", 2.01, 0.667, 0.0) }
+        else if speed > 0.35 { g.foes[k].figure.stride("Walk", 0.793, 1.0, 0.0) }
+        else { g.foes[k].figure.play(if awake { "Aim" } else { "Idle" }) }
+        g.foes[k].figure.step(at, way)
+    }
+}
+
+/// The tank drives, aims and fires.
+fn drives(mut g: Play) {
+    g.tank.was = g.tank.at
+    g.tank.was_yaw = g.tank.yaw
+    if g.place != 3 { return }
+    if g.tank.fell != 0 { g.ground.solids[TANK_AT] = g.tank.solid() ; return }
+    let playing = g.state == .Playing
+    // up and down before the porch, and it stands while it aims
+    let want = if g.tank.aims > 0 || !playing { 0.0f32 } else { g.tank.goes * 2.4 }
+    g.tank.speed += (want - g.tank.speed).clamp(-0.05, 0.05)
+    let to = g.tank.at.x + g.tank.speed * kit.STEP
+    if (to > 60.0 && g.tank.goes > 0.0) || (to < 37.0 && g.tank.goes < 0.0) { g.tank.goes = -g.tank.goes }
+    // it never drives over the player
+    let near = g.hero.at.minus(g.tank.at)
+    if !(near.z.abs() < 2.4 && near.x.abs() < 4.4 && near.x * g.tank.speed > 0.0) { g.tank.at.x = to } else { g.tank.speed = 0.0 }
+    g.ground.solids[TANK_AT] = g.tank.solid()
+    let you = heart(g)
+    let d = you.minus(g.tank.pivot())
+    let off = kit.turn_between(g.tank.yaw, kit.yaw_of(if g.tank.aims > 0 { g.tank.goal.minus(g.tank.pivot()) } else { d }))
+    g.tank.yaw += off.clamp(-0.021, 0.021)
+    if !playing || g.clock - g.entered < 150 { return }
+    let sees = kit.ray_to(g.tank.muzzle(), you).first(g.ground.solids, d.length() + 6.0)
+    let clear = if sees is .Some(h) { h.at.far_from(g.tank.muzzle()) > you.far_from(g.tank.muzzle()) - 0.3 } else { true }
+    if g.tank.loads > 0 { g.tank.loads -= 1 }
+    if g.tank.aims == 0 && g.tank.loads == 0 && off.abs() < 0.12 && d.length() < 46.0 {
+        g.tank.aims = 1
+        g.noise.warns = true
+    }
+    if g.tank.aims > 0 {
+        // the ring follows at first and then stays
+        if g.tank.aims < 36 { g.tank.goal = kit.vec3(g.hero.at.x, 0.05, g.hero.at.z).plus(g.hero.steer.velocity.level().times(0.3)) }
+        g.tank.aims += 1
+        if g.tank.aims > TANK_AIMS {
+            let from = g.tank.muzzle()
+            let goal = g.tank.goal
+            g.shells.push(Shell { at: from, way: goal.minus(from).unit().times(70.0), ours: false, goal })
+            show(mut g, .Dust, from, kit.UP, 60)
+            g.tank.aims = 0
+            g.tank.loads = 190 + g.dice.below(60).to_u32()
+            g.tank.fired = g.clock
+            g.tank.burst = 90
+            g.noise.cannon = .Some(from)
+        }
+        return
+    }
+    if g.tank.burst > 0 { g.tank.burst -= 1 }
+    if g.tank.burst < 42 && g.tank.burst % 7 == 0 && clear && off.abs() < 0.3 {
+        let from = g.tank.muzzle().minus(kit.way_of(g.tank.yaw, 0.0).times(3.2)).plus(kit.vec3(0.0, 0.1, 0.0))
+        let wide = 0.35 + d.length() * 0.03
+        let to = you.plus(kit.vec3(chance(mut g, -wide, wide), chance(mut g, -0.5, 0.5), chance(mut g, -wide, wide)))
+        g.air.push(Round { at: from, way: to.minus(from).unit(), hurt: 6.0 })
+        g.noise.enemy = .Some((from, 2))
+    }
+    if g.tank.burst == 0 { g.tank.burst = 130 + g.dice.below(50).to_u32() }
+}
+
+/// Everything in the air: rounds that come at the player, rockets and shells.
+fn flies(mut g: Play) {
+    let feet = g.hero.at
+    let hurts: Vec<(f32, kit.Vec3)> = []
+    let marks: Vec<(kit.Vec3, kit.Vec3)> = []
+    let near = false
+    let playing = g.state == .Playing
+    let go = ROUND_FAST * kit.STEP
+    let body = kit.capsule(feet.plus(kit.vec3(0.0, 0.88, 0.0)), 0.30, 1.76)
+    for k in 0..g.air.len() {
+        let r = g.air[k]
+        let ray = kit.ray(r.at, r.way)
+        let wall = ray.first(g.ground.solids, go)
+        let far = if wall is .Some(h) { h.far } else { go }
+        let hits = if ray.hits(body) is .Some(h) { h.far <= far } else { false }
+        if hits && playing { hurts.push((r.hurt, r.at.minus(r.way.times(8.0)))) ; g.air[k].age = 9999 }
+        else if wall is .Some(h) { if h.which != TANK_AT { marks.push((h.at, h.normal)) } ; if h.which != TANK_AT || r.age > 12 { g.air[k].age = 9999 } else { g.air[k].at = ray.point(go) ; g.air[k].age += 1 } }
+        else {
+            let was = r.at.far_from(heart(g))
+            g.air[k].at = ray.point(go)
+            g.air[k].age += 1
+            if was < 2.0 && r.age > 4 && g.air[k].at.far_from(heart(g)) > was { near = true }
+        }
+    }
+    g.air.retain { r => r.age < 150 }
+    for (hurt, from) in hurts { feels(mut g, hurt, from) }
+    for (at, normal) in marks { show(mut g, .Dust, at, normal, 40) }
+    g.noise.whizz = near
+
+    let lands: Vec<(kit.Vec3, bool, bool)> = []
+    for k in 0..g.shells.len() {
+        let v = g.shells[k]
+        let far = v.way.length() * kit.STEP
+        let ray = kit.ray(v.at, v.way)
+        let at: Option<kit.Vec3> = .None
+        let steel = false
+        if ray.first(g.ground.solids, far) is .Some(h) { if v.ours || h.which != TANK_AT { at = .Some(h.at.plus(h.normal.times(0.1))) ; steel = h.which == TANK_AT } }
+        if v.ours {
+            for f in g.foes { if f.lives() && f.place == g.place { if ray.hits(f.target()) is .Some(h) { if h.far <= far && at is .None { at = .Some(h.at) } } } }
+        } else if at is .None && v.at.far_from(v.goal) <= far + 0.2 { at = .Some(v.goal.plus(kit.vec3(0.0, 0.1, 0.0))) }
+        if at is .Some(there) { lands.push((there, v.ours, steel)) ; g.shells[k].age = 9999 } else { g.shells[k].at = ray.point(far) ; g.shells[k].age += 1 }
+    }
+    g.shells.retain { v => v.age < 200 }
+    for (at, ours, steel) in lands {
+        if steel { dents(mut g, 235.0) }
+        blasts(mut g, at, BLAST, if ours { 175.0 } else { 0.0 }, if ours { 22.0 } else { 46.0 })
+    }
+}
+
+/// A simple player that wins: it follows the way, steps aside while it fires, reloads when nobody is there and goes for dressings when hurt.
+fn by_itself(g: Play) -> Option<kit.Moves> {
+    if g.state == .Menu { return .Some(kit.Moves { held: if g.clock % 20 == 10 { kit.holding([BEGIN]) } else { 0 } }) }
+    if g.state != .Playing { return .Some(kit.Moves {}) }
+    let held: Vec<u32> = []
+    let a = arm(g.hand)
+    let rounds = g.rounds[g.hand.to_u64()]
+    if rounds == 0 || (g.target == NOBODY && rounds * 2 < a.mag) { if g.clock % 4 == 0 { held.push(RELOAD) } }
+    else if g.on_it && rounds > 0 { held.push(FIRE) }
+    // the best weapon for whom one aims at
+    let best: u32 = if g.target == THE_TANK && g.has[5] { LAUNCHER } else if g.has[4] { LMG } else if g.has[3] { RIFLE } else if g.has[1] { SMG } else { PISTOL }
+    if best != g.hand && g.swaps == 0 && g.reloads == 0 && g.clock % 6 == 0 { held.push(SWAP) }
+    let go = g.guide.minus(g.hero.at).level()
+    let reach: f32 = 14.0
+    for l in g.loot {
+        let need = !l.taken && l.place == g.place && (if l.model == MEDKIT { g.hp < 62.0 } else if l.model == VEST { g.armour < 20.0 } else { !g.has[l.model.to_u64()] })
+        let d = l.at.minus(g.hero.at).level()
+        if need && d.length() < reach && kit.can_see(g.hero.at.plus(kit.vec3(0.0, 0.5, 0.0)), l.at.plus(kit.vec3(0.0, 0.5, 0.0)), g.ground.solids) { reach = d.length() ; go = d }
+    }
+    let to = go.turned(-g.eyes.yaw)
+    if g.tank.aims > 0 && g.tank.goal.far_from(g.hero.at) < 5.5 {
+        // out of the ring
+        held.push(if (g.clock / 200) % 2 == 0 { LEFT } else { RIGHT })
+    } else if g.target == NOBODY || reach < 14.0 {
+        if to.z < -0.3 { held.push(AHEAD) } else if to.z > 0.3 { held.push(BACK) }
+        if to.x < -0.3 { held.push(LEFT) } else if to.x > 0.3 { held.push(RIGHT) }
+        // round a corner that holds it up
+        if g.hero.bumped && (g.clock / 40) % 3 == 0 { held.push(if (g.clock / 120) % 2 == 0 { LEFT } else { RIGHT }) }
+    } else {
+        held.push(if (g.clock / 46) % 2 == 0 { LEFT } else { RIGHT })
+        if aimed_at(g, g.target).far_from(g.hero.at) > 22.0 { held.push(AHEAD) }
+    }
+    .Some(kit.Moves { held: kit.holding(held) })
+}

@@ -1,0 +1,1262 @@
+/// Things that fall, tip, slide, stack and come to rest: boxes, and bodies made of several boxes. The same on every run.
+///
+///     let h = kit.heap(400)                                              // at most so many bodies that move
+///     let post = h.add(kit.vec3(0.0, 1.0, 0.0), kit.Turn {}, kit.vec3(0.3, 2.0, 0.3), 1800.0)      // it stands fast; whole size, kg a cubic metre
+///     let .Some(body) = h.free([post]) else { return }                    // now it falls
+///     h.push(body, at, way.times(200.0))                                 // newton seconds
+///     h.step()                                                           // once in every step of the game
+///     for hit in h.hits { .. }                                           // what struck what, how fast and how hard
+///     h.pose(post, p.between)                                            // in `draw`: where it is and how it is turned
+///
+/// A part is one box. What stands fast is part of the world. `free` makes a body out of one part or of several, which then move as one
+/// piece; called with some parts of a body that moves, it breaks them out, and they keep their speed.
+/// The floor is level and everywhere, at y = 0 unless `h.lay_floor(..)` says otherwise; `.None` is no floor at all.
+///
+/// Made for some hundred bodies in one place, not for a whole level: a thousand boxes cost about a millisecond a step while they fall and
+/// next to nothing asleep. Parts keep their numbers for ever, also when they are gone, and `take` makes no room: a game that brings new
+/// boxes all the time begins a new heap for each stage. A body's number is given to another one when it is gone, so keep parts, not bodies.
+namespace kit
+
+/// For `HeapHit.other`: the floor.
+pub const HEAP_FLOOR: u32 = 0xFFFFFFFF
+/// The body of all that stands fast.
+pub const HEAP_WORLD: u32 = 0
+
+priv const HEAP_SUBS: u32 = 4
+priv const HEAP_H: f32 = 1.0 / 240.0
+/// Nearer than this two boxes already look at each other, metres.
+priv const HEAP_NEAR: f32 = 0.015
+/// So deep two boxes may lie in each other without being pushed apart. It keeps them touching at rest.
+priv const HEAP_SLOP: f32 = 0.001
+/// Pushed apart no faster than this, m/s: a pile that overlaps opens slowly and doesn't burst.
+priv const HEAP_APART: f32 = 1.2
+/// Slower than this something rests, m/s and radians a second, and falls asleep after so many steps.
+priv const HEAP_REST_GO: f32 = 0.10
+priv const HEAP_REST_SPIN: f32 = 0.22
+priv const HEAP_REST_STEPS: u32 = 24
+/// What hasn't got further than this, metres and radians, in so many steps lies still, even if it rocks: one brick that tips to and fro
+/// would else keep a whole pile awake for ever.
+priv const HEAP_ANYWHERE: f32 = 0.03
+priv const HEAP_ROUND: f32 = 0.15
+priv const HEAP_LONG: u32 = 300
+/// What comes together faster than this, m/s, is a blow and no resting.
+priv const HEAP_BLOW: f32 = -0.5
+priv const HEAP_MOST_GO: f32 = 30.0
+priv const HEAP_MOST_SPIN: f32 = 25.0
+
+/// Three rows that are the same across: inertia.
+@derive(Copy)
+priv struct HeapSix { xx: f32 = 0.0, yy: f32 = 0.0, zz: f32 = 0.0, xy: f32 = 0.0, xz: f32 = 0.0, yz: f32 = 0.0 }
+@inline
+fn HeapSix.on(s: HeapSix, v: Vec3) -> Vec3 {
+    Vec3 { x: s.xx * v.x + s.xy * v.y + s.xz * v.z, y: s.xy * v.x + s.yy * v.y + s.yz * v.z, z: s.xz * v.x + s.yz * v.y + s.zz * v.z }
+}
+fn HeapSix.back(s: HeapSix) -> HeapSix {
+    let (a, b, c) = (s.yy * s.zz - s.yz * s.yz, s.xz * s.yz - s.xy * s.zz, s.xy * s.yz - s.xz * s.yy)
+    let d = s.xx * a + s.xy * b + s.xz * c
+    if d <= 0.0 { return HeapSix {} }
+    let k = 1.0 / d
+    HeapSix { xx: a * k, xy: b * k, xz: c * k, yy: (s.xx * s.zz - s.xz * s.xz) * k, yz: (s.xy * s.xz - s.xx * s.yz) * k, zz: (s.xx * s.yy - s.xy * s.xy) * k }
+}
+/// The same, with its own axes lying along x, y, z.
+fn HeapSix.turned(s: HeapSix, x: Vec3, y: Vec3, z: Vec3) -> HeapSix {
+    let a = x.times(s.xx).plus(y.times(s.xy)).plus(z.times(s.xz))
+    let b = x.times(s.xy).plus(y.times(s.yy)).plus(z.times(s.yz))
+    let c = x.times(s.xz).plus(y.times(s.yz)).plus(z.times(s.zz))
+    HeapSix {
+        xx: a.x * x.x + b.x * y.x + c.x * z.x, yy: a.y * x.y + b.y * y.y + c.y * z.y, zz: a.z * x.z + b.z * y.z + c.z * z.z,
+        xy: a.x * x.y + b.x * y.y + c.x * z.y, xz: a.x * x.z + b.x * y.z + c.x * z.z, yz: a.y * x.z + b.y * y.z + c.y * z.z,
+    }
+}
+
+/// One box.
+@derive(Copy)
+pub struct HeapPart {
+    /// False once it was taken away.
+    pub on: bool
+    pub body: u32
+    /// Half its size.
+    pub half: Vec3
+    pub mass: f32
+    /// How much it rubs, and how much of its speed it keeps when it strikes, 0 to 1.
+    pub grip: f32 = 0.65
+    pub bounce: f32 = 0.05
+    /// From its body's centre, along the body's axes.
+    at: Vec3
+    turn: Turn
+    /// In the world, now and a step ago.
+    pub mid: Vec3
+    pub way: Turn
+    was_mid: Vec3
+    was_way: Turn
+    x: Vec3
+    y: Vec3
+    z: Vec3
+    /// Half the size of the upright box around it.
+    pub reach: Vec3
+}
+
+@derive(Copy)
+pub struct HeapBody {
+    pub on: bool = false
+    pub asleep: bool = false
+    /// Its centre of mass.
+    pub at: Vec3 = Vec3 {}
+    pub turn: Turn = Turn {}
+    pub mass: f32 = 0.0
+    /// By its own axes.
+    heavy: HeapSix = HeapSix {}
+    light: HeapSix = HeapSix {}
+    still: u32 = 0
+    /// Where it was when it last got anywhere, and for how many steps it hasn't.
+    from: Vec3 = Vec3 {}
+    from_turn: Turn = Turn {}
+    slow: u32 = 0
+    /// How it was turned a step ago.
+    was: Turn = Turn {}
+}
+
+/// How it moves, apart from the rest because the solver reads nothing else.
+@derive(Copy)
+priv struct HeapGo {
+    v: Vec3 = Vec3 {}
+    w: Vec3 = Vec3 {}
+    /// One through its mass and its inertia along the world's axes; 0 for what stands fast or sleeps.
+    m: f32 = 0.0
+    i: HeapSix = HeapSix {}
+}
+
+/// What struck what in the last step.
+@derive(Copy)
+pub struct HeapHit {
+    pub part: u32
+    /// The other part, or `kit.HEAP_FLOOR`.
+    pub other: u32
+    pub at: Vec3
+    /// Out of `other` towards `part`.
+    pub normal: Vec3
+    /// How fast they came together, m/s, and how hard it was, newton seconds.
+    pub speed: f32
+    pub push: f32
+}
+
+/// What pressed on what in the last step.
+@derive(Copy)
+pub struct HeapPress {
+    pub part: u32
+    /// The other part, or `kit.HEAP_FLOOR`.
+    pub other: u32
+    /// All of it on `part`, with what rubs, in newton seconds for the whole step: times 60 it is newtons. On `other` it is the same the
+    /// other way round.
+    pub all: Vec3
+    /// Only what is square to the side.
+    pub push: f32
+}
+/// Where two parts lie against each other: the middle of what they share, the way out of the first, and how far it goes to both sides along
+/// two ways across.
+@derive(Copy)
+pub struct HeapSide { pub at: Vec3, pub normal: Vec3, pub across: Vec3, pub along: Vec3, pub half_across: f32, pub half_along: f32 }
+/// What a ray met.
+@derive(Copy)
+pub struct HeapStrike { pub part: u32, pub far: f32, pub normal: Vec3 }
+
+@derive(Copy)
+priv struct HeapSpot {
+    /// Where it is, seen from the first box: to know it again.
+    own: Vec3
+    gap: f32
+    /// Speed at which they came together when the step began.
+    came: f32
+    push: f32
+    most: f32
+    // r x n for both, the same times one through the inertia, and one through what it takes to move them
+    an: Vec3
+    bn: Vec3
+    ia: Vec3
+    ib: Vec3
+    k: f32
+}
+@derive(Copy)
+priv struct HeapTouch {
+    a: u32
+    b: u32
+    ba: u32
+    bb: u32
+    /// From the first to the second.
+    n: Vec3
+    t: Vec3
+    u: Vec3
+    first: u32
+    many: u32
+    grip: f32
+    bounce: f32
+    /// For the friction: the middle of the spots from both centres, and how far out they lie.
+    ra: Vec3
+    rb: Vec3
+    wide: f32
+    kt: f32
+    ku: f32
+    kn: f32
+    ft: f32
+    fu: f32
+    fn_: f32
+}
+priv const NO_HEAP_SPOT: HeapSpot = HeapSpot { own: Vec3 {}, gap: 0.0, came: 0.0, push: 0.0, most: 0.0, an: Vec3 {}, bn: Vec3 {}, ia: Vec3 {}, ib: Vec3 {}, k: 0.0 }
+
+@derive(Copy)
+priv struct HeapMate { a: u32, b: u32, give: f32, seen: bool }
+@derive(Copy)
+priv struct HeapLean { a: u32, b: u32, at_a: Vec3, at_b: Vec3, way_a: Turn, way_b: Turn }
+
+/// What two boxes have in common: up to eight places, before the best four are kept.
+priv struct HeapMeet { n: Vec3, at: [Vec3; 8], gap: [f32; 8], many: u64, near: f32 = HEAP_NEAR }
+
+pub struct Heap {
+    pub parts: Vec<HeapPart>
+    pub bodies: Vec<HeapBody>
+    go: Vec<HeapGo>
+    /// Bodies that may move at once, and how many there are.
+    pub most: u32
+    pub loose: u32 = 0
+    pub hits: Vec<HeapHit>
+    /// Speeds below this aren't told in `hits`.
+    pub quiet: f32 = 0.6
+    /// Metres a second, each second, downwards.
+    pub falls: f32 = 9.81
+    floor: Option<f32> = .Some(0.0)
+    /// The most by which something had to be put back onto the floor in one step so far. 0 unless something was pressed into it.
+    pub lifted: f32 = 0.0
+    touches: Vec<HeapTouch>
+    spots: Vec<HeapSpot>
+    old_touches: Vec<HeapTouch>
+    old_spots: Vec<HeapSpot>
+    /// Where the touch of two parts stands in the list of the last step, plus one.
+    table: Vec<u32>
+    /// Parts in a row, by their nearer ends.
+    row: Vec<u32>
+    ends: Vec<f32>
+    /// How far each may come in this step.
+    far: Vec<f32>
+    root: Vec<u32>
+    calm: Vec<bool>
+    /// Bodies whose support was taken away.
+    disturbed: Vec<u32>
+    /// Boxes that lay in each other when they came loose, as stones in a wall do: they may go on doing so, by so many metres, and only
+    /// get out of it. Without this they would burst apart, or hang on each other by friction.
+    mates: Vec<HeapMate>
+    /// What sleeps on what, and where that lay.
+    leans: Vec<HeapLean>
+    /// Whether the parts are sorted along z and not along x: along the longer way of the whole.
+    along_z: bool = false
+    pairs_up: bool = true
+    pub steps: u64 = 0
+    pub pairs: u32 = 0
+}
+priv const HEAP_TABLE: u64 = 8192
+
+pub fn heap(most: u32) -> Heap {
+    Heap {
+        parts: [], bodies: [HeapBody { on: true }], go: [HeapGo {}], most, hits: [], touches: [], spots: [], old_touches: [], old_spots: [],
+        table: [0u32 for _ in 0..HEAP_TABLE], row: [], ends: [], far: [], root: [], calm: [], disturbed: [], mates: [], leans: [],
+    }
+}
+
+/// A box that stands fast. `size` is its whole size, `dense` kilograms a cubic metre. Its number stays the same for ever.
+pub fn Heap.add(mut h: Heap, at: Vec3, turn: Turn, size: Vec3, dense: f32) -> u32 {
+    let turn = turn.tidy()
+    // thinner than this nothing holds; a size below nothing is a mistake that shouldn't stop the game
+    let size = vec3(size.x.abs().max(0.005), size.y.abs().max(0.005), size.z.abs().max(0.005))
+    let dense = dense.max(1.0)
+    let half = size.times(0.5)
+    let p = HeapPart { on: true, body: HEAP_WORLD, half, mass: size.x * size.y * size.z * dense, at, turn, mid: at, way: turn, was_mid: at, was_way: turn, x: RIGHT, y: UP, z: AHEAD, reach: half }
+    p.settle()
+    h.parts.push(p)
+    let n = (h.parts.len() - 1).to_u32()
+    h.row.push(n)
+    h.ends.push(0.0)
+    h.far.push(0.0)
+    n
+}
+/// How much it rubs and how much it bounces.
+pub fn Heap.feels(mut h: Heap, part: u32, grip: f32, bounce: f32) {
+    if !h.knows(part) { return }
+    h.parts[part].grip = grip.max(0.0)
+    h.parts[part].bounce = bounce.clamp(0.0, 1.0)
+}
+fn HeapPart.settle(mut p: HeapPart) {
+    p.x = p.way.apply(RIGHT)
+    p.y = p.way.apply(UP)
+    p.z = p.x.cross(p.y)
+    p.reach = vec3(
+        p.x.x.abs() * p.half.x + p.y.x.abs() * p.half.y + p.z.x.abs() * p.half.z,
+        p.x.y.abs() * p.half.x + p.y.y.abs() * p.half.y + p.z.y.abs() * p.half.z,
+        p.x.z.abs() * p.half.x + p.y.z.abs() * p.half.y + p.z.z.abs() * p.half.z,
+    )
+}
+/// Where a part is and how it is turned, `k` of the way from the last step but one to the last.
+pub fn Heap.pose(h: Heap, part: u32, k: f32) -> (Vec3, Turn) {
+    if part == HEAP_FLOOR { return (vec3(0.0, h.floor ?? 0.0, 0.0), Turn {}) }
+    if part.to_u64() >= h.parts.len() { return (Vec3 {}, Turn {}) }
+    let k = k.max(0.0)
+    if h.parts[part].body == HEAP_WORLD || k >= 1.0 { return (h.parts[part].mid, h.parts[part].way) }
+    let (a, b) = (h.parts[part].was_way, h.parts[part].way)
+    let s = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { -1.0f32 } else { 1.0 }
+    let t = Turn { x: a.x + (b.x * s - a.x) * k, y: a.y + (b.y * s - a.y) * k, z: a.z + (b.z * s - a.z) * k, w: a.w + (b.w * s - a.w) * k }
+    (h.parts[part].was_mid.mix(h.parts[part].mid, k), t.tidy())
+}
+/// How fast a place of a body moves.
+pub fn Heap.speed_at(h: Heap, body: u32, at: Vec3) -> Vec3 { if body.to_u64() >= h.go.len() { return Vec3 {} } ; h.go[body].v.plus(h.go[body].w.cross(at.minus(h.bodies[body].at))) }
+pub fn Heap.room(h: Heap) -> u32 { if h.loose >= h.most { 0 } else { h.most - h.loose } }
+/// What pressed on what in the last step in which anything moved. Empty when all sleeps.
+pub fn Heap.presses(h: Heap) -> Vec<HeapPress> {
+    let out: Vec<HeapPress> = []
+    for t in h.touches {
+        let push: f32 = 0.0
+        for s in t.first..t.first + t.many { push += h.spots[s].push }
+        if push <= 0.0 { continue }
+        out.push(HeapPress { part: t.b, other: t.a, all: t.n.times(push).plus(t.t.times(t.ft)).plus(t.u.times(t.fu)).times(HEAP_SUBS.to_f32()), push: push * HEAP_SUBS.to_f32() })
+    }
+    out
+}
+pub fn Heap.touching(h: Heap) -> u32 { h.touches.len().to_u32() }
+/// Where two parts lie against each other with a whole side, or no further apart than twice `more` metres: for mortar, glue and nails.
+/// It is worked out as if each were `more` larger all round, so take that off the ends.
+pub fn Heap.side(h: Heap, a: u32, b: u32, more: f32) -> Option<HeapSide> {
+    if a == b || !h.knows(a) || !h.knows(b) { return .None }
+    let more = more.max(0.0)
+    let (p, q) = (h.parts[a], h.parts[b])
+    let (d, r) = (p.mid.minus(q.mid), p.reach.plus(q.reach))
+    // a box turned by 45 degrees reaches further than it is wide
+    let near = more * 3.5 + 0.001
+    if d.x.abs() > r.x + near || d.y.abs() > r.y + near || d.z.abs() > r.z + near { return .None }
+    let wide = vec3(more, more, more)
+    p.half = p.half.plus(wide)
+    q.half = q.half.plus(wide)
+    let meet = HeapMeet { n: UP, at: [Vec3 {}; 8], gap: [0.0; 8], many: 0, near: 0.001 }
+    if !boxes_meet(p, q, mut meet) || meet.many < 3 { return .None }
+    let mid = Vec3 {}
+    for k in 0..meet.many { mid = mid.plus(meet.at[k]) }
+    mid = mid.times(1.0 / meet.many.to_f32())
+    let across = (if meet.n.y.abs() > 0.8 { RIGHT } else { UP }).cross(meet.n).unit()
+    let along = meet.n.cross(across)
+    let (x, y) = (0.0f32, 0.0f32)
+    for k in 0..meet.many { let o = meet.at[k].minus(mid) ; x = x.max(o.dot(across).abs()) ; y = y.max(o.dot(along).abs()) }
+    .Some(HeapSide { at: mid, normal: meet.n, across, along, half_across: x, half_along: y })
+}
+/// The first part that a ray meets, `way` one metre long. Not from inside one.
+pub fn Heap.ray(h: Heap, from: Vec3, way: Vec3, most: f32) -> Option<HeapStrike> {
+    let best = HeapStrike { part: HEAP_FLOOR, far: most, normal: UP }
+    for i in 0..h.parts.len() {
+        let p = h.parts[i]
+        if !p.on { continue }
+        let back = p.way.back()
+        let (o, d) = (back.apply(from.minus(p.mid)), back.apply(way))
+        let (a, b, axis) = (-1.0e9f32, 1.0e9f32, 0u32)
+        let miss = false
+        for k in 0..3u32 {
+            let (x, v, half) = (along_axis(o, k), along_axis(d, k), along_axis(p.half, k))
+            if v.abs() < 0.000001 { if x.abs() > half { miss = true } ; continue }
+            let (s, t) = ((-half - x) / v, (half - x) / v)
+            let (lo, hi) = (s.min(t), s.max(t))
+            if lo > a { a = lo ; axis = k }
+            b = b.min(hi)
+        }
+        if miss || a > b || a < 0.0 || a >= best.far { continue }
+        let n = p.axis(axis)
+        best = HeapStrike { part: i.to_u32(), far: a, normal: if n.dot(way) > 0.0 { n.times(-1.0) } else { n } }
+    }
+    if best.part == HEAP_FLOOR { .None } else { .Some(best) }
+}
+/// Whether there is a body of this number that moves or sleeps. `kit.HEAP_WORLD` is none.
+pub fn Heap.lives(h: Heap, body: u32) -> bool { body != HEAP_WORLD && body.to_u64() < h.bodies.len() && h.bodies[body].on }
+/// Whether there is a part of this number, and it wasn't taken away. `kit.HEAP_FLOOR` is none.
+pub fn Heap.knows(h: Heap, part: u32) -> bool { part.to_u64() < h.parts.len() && h.parts[part].on }
+pub fn Heap.moves(h: Heap, part: u32) -> bool { h.knows(part) && h.parts[part].body != HEAP_WORLD }
+
+/// These parts become one body that moves. Out of a body that moves already they keep their speed. `.None`: there are `most` already.
+pub fn Heap.free(mut h: Heap, list: [u32]) -> Option<u32> {
+    if list.len() == 0 || h.loose >= h.most { return .None }
+    if !h.knows(list[0]) { return .None }
+    let from = h.parts[list[0]].body
+    // all of one body, all there, none twice: else it is nobody's piece
+    let own = [false for _ in 0..h.parts.len()]
+    for p in list {
+        if p.to_u64() >= own.len() || own[p] || !h.parts[p].on || h.parts[p].body != from { return .None }
+        own[p] = true
+    }
+    let mass: f32 = 0.0
+    let sum = Vec3 {}
+    for p in list { mass += h.parts[p].mass ; sum = sum.plus(h.parts[p].mid.times(h.parts[p].mass)) }
+    if !(mass > 0.0) { return .None }
+    let at = sum.times(1.0 / mass)
+    let heavy = HeapSix {}
+    for p in list {
+        let (m, s, d) = (h.parts[p].mass, h.parts[p].half, h.parts[p].mid.minus(at))
+        let k = m / 3.0
+        let own = HeapSix { xx: k * (s.y * s.y + s.z * s.z), yy: k * (s.x * s.x + s.z * s.z), zz: k * (s.x * s.x + s.y * s.y) }.turned(h.parts[p].x, h.parts[p].y, h.parts[p].z)
+        heavy = HeapSix {
+            xx: heavy.xx + own.xx + m * (d.y * d.y + d.z * d.z), yy: heavy.yy + own.yy + m * (d.x * d.x + d.z * d.z), zz: heavy.zz + own.zz + m * (d.x * d.x + d.y * d.y),
+            xy: heavy.xy + own.xy - m * d.x * d.y, xz: heavy.xz + own.xz - m * d.x * d.z, yz: heavy.yz + own.yz - m * d.y * d.z,
+        }
+    }
+    let light = heavy.back()
+    if h.pairs_up { h.pair_up(list, own, from) }
+    let b = h.empty_body()
+    let (v, w) = if from == HEAP_WORLD { (Vec3 {}, Vec3 {}) } else { (h.speed_at(from, at), h.go[from].w) }
+    h.bodies[b] = HeapBody { on: true, at, from: at, mass, heavy, light }
+    h.go[b] = HeapGo { v, w, m: 1.0 / mass, i: light }
+    for p in list {
+        if from == HEAP_WORLD { h.shake(p) }
+        h.parts[p].body = b
+        h.parts[p].at = h.parts[p].mid.minus(at)
+        h.parts[p].turn = h.parts[p].way
+    }
+    h.loose += 1
+    if from != HEAP_WORLD { h.sweep_up(from) }
+    .Some(b)
+}
+/// Another height for the floor, or none. All that sleeps wakes.
+pub fn Heap.lay_floor(mut h: Heap, y: Option<f32>) {
+    h.floor = y
+    for b in 1..h.bodies.len() { h.wake(b.to_u32()) }
+}
+/// How it moves from now on: metres a second and radians a second about the world's axes. It wakes.
+pub fn Heap.launch(mut h: Heap, body: u32, v: Vec3, spin: Vec3) {
+    if !h.lives(body) { return }
+    h.wake(body)
+    h.go[body].v = v.at_most(HEAP_MOST_GO)
+    h.go[body].w = spin.at_most(HEAP_MOST_SPIN)
+}
+pub fn Heap.spin(h: Heap, body: u32) -> Vec3 { if body.to_u64() < h.go.len() { h.go[body].w } else { Vec3 {} } }
+/// A body that lies still becomes part of the world where it is, and makes room for another. `free` loosens it again.
+pub fn Heap.settle(mut h: Heap, body: u32) {
+    if !h.lives(body) || !h.bodies[body].asleep { return }
+    for p in mut h.parts { if p.body == body { p.body = HEAP_WORLD ; p.at = p.mid ; p.turn = p.way ; p.was_mid = p.mid ; p.was_way = p.way } }
+    h.drop_body(body)
+}
+/// Remembers which boxes of these lie in others that stay behind.
+priv fn Heap.pair_up(mut h: Heap, list: [u32], own: Vec<bool>, from: u32) {
+    let meet = HeapMeet { n: UP, at: [Vec3 {}; 8], gap: [0.0; 8], many: 0 }
+    for p in list {
+        let (m, r) = (h.parts[p].mid, h.parts[p].reach)
+        for q in 0..h.parts.len().to_u32() {
+            // only what it grew up with: in a pile a deep touch is a touch
+            if !h.parts[q].on || q == p || h.parts[q].body != from { continue }
+            let (d, s) = (h.parts[q].mid.minus(m), h.parts[q].reach.plus(r))
+            if d.x.abs() >= s.x || d.y.abs() >= s.y || d.z.abs() >= s.z || own[q] { continue }
+            let (a, b) = if p < q { (p, q) } else { (q, p) }
+            if !boxes_meet(h.parts[a], h.parts[b], mut meet) { continue }
+            let deep: f32 = 0.0
+            for k in 0..meet.many { deep = deep.max(-meet.gap[k]) }
+            if deep < 0.002 { continue }
+            let known = false
+            for m in h.mates { if m.a == a && m.b == b { known = true } }
+            if !known { h.mates.push(HeapMate { a, b, give: deep, seen: true }) }
+        }
+    }
+}
+/// A body that has lost all its parts is gone; one that lost some gets its mass and its middle anew.
+priv fn Heap.sweep_up(mut h: Heap, body: u32) {
+    let left: Vec<u32> = []
+    for i in 0..h.parts.len() { if h.parts[i].on && h.parts[i].body == body { left.push(i.to_u32()) } }
+    if left.is_empty() { h.drop_body(body) ; return }
+    // it takes the place of the old one, so there is always room
+    let most = h.most
+    h.most = h.loose + 1
+    let _ = h.free_again(left, body)
+    h.most = most
+}
+/// What is left of a body, with its mass and its middle worked out anew.
+priv fn Heap.free_again(mut h: Heap, list: [u32], body: u32) -> bool {
+    let (v, w, old) = (h.go[body].v, h.go[body].w, h.bodies[body].at)
+    for p in list { h.parts[p].body = HEAP_WORLD }
+    h.drop_body(body)
+    // nothing that stood fast was moved here
+    let quiet = h.disturbed.len()
+    h.pairs_up = false
+    let made = h.free(list)
+    h.pairs_up = true
+    h.disturbed.truncate(quiet)
+    if made is .Some(b) {
+        h.go[b].v = v.plus(w.cross(h.bodies[b].at.minus(old)))
+        h.go[b].w = w
+        return true
+    }
+    false
+}
+priv fn Heap.drop_body(mut h: Heap, body: u32) {
+    if !h.lives(body) { return }
+    h.bodies[body] = HeapBody {}
+    h.go[body] = HeapGo {}
+    h.loose -= 1
+}
+priv fn Heap.empty_body(mut h: Heap) -> u32 {
+    for b in 1..h.bodies.len() { if !h.bodies[b].on { return b.to_u32() } }
+    h.bodies.push(HeapBody {})
+    h.go.push(HeapGo {})
+    (h.bodies.len() - 1).to_u32()
+}
+/// Takes a part away, for ever. What lay on it falls.
+pub fn Heap.take(mut h: Heap, part: u32) {
+    if !h.knows(part) { return }
+    h.mates = [m for m in h.mates if m.a != part && m.b != part]
+    let body = h.parts[part].body
+    h.shake(part)
+    h.parts[part].on = false
+    h.parts[part].body = HEAP_WORLD
+    if body != HEAP_WORLD { h.sweep_up(body) }
+}
+/// An impulse at a place, in newton seconds. It wakes what sleeps.
+pub fn Heap.push(mut h: Heap, body: u32, at: Vec3, much: Vec3) {
+    if !h.lives(body) { return }
+    h.wake(body)
+    h.go[body].v = h.go[body].v.plus(much.times(h.go[body].m)).at_most(HEAP_MOST_GO)
+    h.go[body].w = h.go[body].w.plus(h.go[body].i.on(at.minus(h.bodies[body].at).cross(much))).at_most(HEAP_MOST_SPIN)
+}
+pub fn Heap.wake(mut h: Heap, body: u32) {
+    if !h.lives(body) { return }
+    h.bodies[body].still = 0
+    h.bodies[body].slow = 0
+    h.bodies[body].from = h.bodies[body].at
+    h.bodies[body].from_turn = h.bodies[body].turn
+    if h.bodies[body].asleep {
+        h.bodies[body].asleep = false
+        h.arm(body)
+        // it looks ahead from this step on
+        h.bodies[body].was = h.bodies[body].turn
+    }
+}
+/// Its mass and inertia for the solver, as it is turned now.
+priv fn Heap.arm(mut h: Heap, b: u32) {
+    let t = h.bodies[b].turn
+    let (x, y) = (t.apply(RIGHT), t.apply(UP))
+    h.go[b].m = 1.0 / h.bodies[b].mass
+    h.go[b].i = h.bodies[b].light.turned(x, y, x.cross(y))
+}
+/// Wakes all that touches a part which stood fast until now.
+priv fn Heap.shake(mut h: Heap, part: u32) {
+    let (m, r) = (h.parts[part].mid, h.parts[part].reach)
+    for i in 0..h.parts.len() {
+        let b = h.parts[i].body
+        if b == HEAP_WORLD || !h.parts[i].on || !h.bodies[b].asleep { continue }
+        let (d, s) = (h.parts[i].mid.minus(m), h.parts[i].reach.plus(r))
+        if d.x.abs() < s.x + 0.03 && d.y.abs() < s.y + 0.03 && d.z.abs() < s.z + 0.03 { h.disturbed.push(b) }
+    }
+}
+/// Kinetic and potential energy of all that moves, joules.
+pub fn Heap.energy(h: Heap) -> f64 {
+    let e: f64 = 0.0
+    for b in 1..h.bodies.len() {
+        if !h.bodies[b].on { continue }
+        let (v, w, m) = (h.go[b].v, h.go[b].w, h.bodies[b].mass)
+        let l = h.bodies[b].turn.back().apply(w)
+        e += (m * (0.5 * v.dot(v) + h.falls * h.bodies[b].at.y) + 0.5 * l.dot(h.bodies[b].heavy.on(l))).to_f64()
+    }
+    e
+}
+pub fn Heap.awake(h: Heap) -> u32 {
+    let n: u32 = 0
+    for b in 1..h.bodies.len() { if h.bodies[b].on && !h.bodies[b].asleep { n += 1 } }
+    n
+}
+
+/// 1/60 s.
+pub fn Heap.step(mut h: Heap) {
+    h.steps += 1
+    h.hits.clear()
+    for b in h.disturbed.clone() { h.wake(b) }
+    h.disturbed.clear()
+    let any = false
+    for i in 0..h.parts.len() {
+        let b = h.parts[i].body
+        if b == HEAP_WORLD { continue }
+        h.parts[i].was_mid = h.parts[i].mid
+        h.parts[i].was_way = h.parts[i].way
+        if !h.bodies[b].asleep { any = true }
+    }
+    if !any { h.touches.clear() ; h.spots.clear() ; return }
+    h.find()
+    let blow = false
+    for q in h.spots { if q.came < HEAP_BLOW { blow = true } }
+    for k in 0..HEAP_SUBS {
+        for b in 1..h.go.len() { if h.go[b].m > 0.0 { h.go[b].v.y -= h.falls * HEAP_H } }
+        h.warm()
+        h.solve(true, k % 2 == 1)
+        h.advance()
+        h.solve(false, k % 2 == 0)
+        // a blow has to go up through a whole stack at once. With one look the upper ones would still be coming down on what has stopped
+        // already, and be thrown up again by it
+        if blow { for more in 0..4u32 { h.solve(false, (k + more) % 2 == 1) } }
+    }
+    h.bounce()
+    h.tell()
+    h.finish()
+}
+
+priv fn Heap.advance(mut h: Heap) {
+    for b in 1..h.go.len() {
+        if h.go[b].m <= 0.0 { continue }
+        let (v, w) = (h.go[b].v, h.go[b].w)
+        h.bodies[b].at = h.bodies[b].at.plus(v.times(HEAP_H))
+        let q = h.bodies[b].turn
+        let k = 0.5 * HEAP_H
+        h.bodies[b].turn = Turn {
+            x: q.x + k * (w.x * q.w + w.y * q.z - w.z * q.y)
+            y: q.y + k * (w.y * q.w + w.z * q.x - w.x * q.z)
+            z: q.z + k * (w.z * q.w + w.x * q.y - w.y * q.x)
+            w: q.w - k * (w.x * q.x + w.y * q.y + w.z * q.z)
+        }.tidy()
+    }
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        let (a, b) = (h.go[t.ba], h.go[t.bb])
+        let along = b.v.minus(a.v).dot(t.n)
+        for s in t.first..t.first + t.many { h.spots[s].gap += HEAP_H * (along + h.spots[s].bn.dot(b.w) - h.spots[s].an.dot(a.w)) }
+    }
+}
+
+// ---- who is near whom
+
+/// All touches of this step, with the forces of the last where they are the same.
+priv fn Heap.find(mut h: Heap) {
+    std.mem.swap(mut h.touches, mut h.old_touches)
+    std.mem.swap(mut h.spots, mut h.old_spots)
+    h.touches.clear()
+    h.spots.clear()
+    for k in 0..HEAP_TABLE { h.table[k] = 0 }
+    for c in 0..h.old_touches.len() {
+        let k = heap_slot(h.old_touches[c].a, h.old_touches[c].b)
+        while h.table[k] != 0 { k = (k + 1) % HEAP_TABLE }
+        h.table[k] = (c + 1).to_u32()
+        // never full: beyond this the rest starts cold
+        if c > HEAP_TABLE * 3 / 4 { break }
+    }
+    // sorted along the longer way of the whole, and not to and fro between the two
+    let (lo, hi) = (vec3(1.0e9, 0.0, 1.0e9), vec3(-1.0e9, 0.0, -1.0e9))
+    for p in h.parts { if p.on { lo = vec3(lo.x.min(p.mid.x), 0.0, lo.z.min(p.mid.z)) ; hi = vec3(hi.x.max(p.mid.x), 0.0, hi.z.max(p.mid.z)) } }
+    let (wide, deep) = (hi.x - lo.x, hi.z - lo.z)
+    if deep > wide * 1.3 { h.along_z = true } else if wide > deep * 1.3 { h.along_z = false }
+    // each part is as large as its way in this step
+    for i in 0..h.parts.len() {
+        let g = h.go[h.parts[i].body]
+        h.far[i] = if g.m > 0.0 { ((g.v.length() + g.w.length() * (h.parts[i].half.length() + h.parts[i].at.length())) * STEP).min(0.12) } else { 0.0 }
+        h.ends[i] = h.key(h.parts[i].mid) - h.key(h.parts[i].reach) - HEAP_NEAR - h.far[i]
+    }
+    // nearly in order from the last step, so this is quick
+    for i in 1..h.row.len() {
+        let p = h.row[i]
+        let x = h.ends[p]
+        let j = i
+        while j > 0 && (h.ends[h.row[j - 1]] > x || (h.ends[h.row[j - 1]] == x && h.row[j - 1] > p)) { h.row[j] = h.row[j - 1] ; j -= 1 }
+        h.row[j] = p
+    }
+    h.mind_leans()
+    // what wakes in this step has touches of its own, also with the floor, and may wake others: so look again, three times at most
+    for round in 0..4u32 {
+        h.touches.clear()
+        h.spots.clear()
+        h.look()
+        if round == 3 || !h.wake_touched() { break }
+    }
+    // those that have parted, and those that sleep, are strangers from now on
+    if !h.mates.is_empty() { h.mates = [m for m in h.mates if m.give > 0.001 && (m.seen || h.rests(m))] }
+    for c in 0..h.touches.len() { h.prepare(c) }
+}
+/// Wakes it because something crept away beside it: how long it hasn't got anywhere still counts, or two creepers would keep a whole pile awake in turn.
+priv fn Heap.stir(mut h: Heap, body: u32) {
+    if !h.lives(body) { return }
+    // but two seconds are left to it in any case: whoever has lost what bore him has to get going first
+    let slow = std.num.min(h.bodies[body].slow, HEAP_LONG - 120)
+    h.wake(body)
+    h.bodies[body].slow = slow
+}
+priv fn Heap.up(h: Heap, part: u32) -> bool { let b = h.parts[part].body ; b != HEAP_WORLD && !h.bodies[b].asleep }
+/// By how many radians two turns differ, for small ones.
+priv fn heap_angle(a: Turn, b: Turn) -> f32 {
+    let d = (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs().min(1.0)
+    2.0 * (2.0 * (1.0 - d)).sqrt()
+}
+/// Whether any corner of it has gone some millimetres from where it was.
+priv fn HeapPart.shifted(p: HeapPart, at: Vec3, way: Turn) -> bool {
+    p.mid.minus(at).length() + heap_angle(p.way, way) * p.half.length() > 0.004
+}
+/// What sleeps wakes when what it lies on has moved away, however slowly, or is gone. While it slept it pressed on nothing, so nothing in
+/// the touches tells of it.
+priv fn Heap.mind_leans(mut h: Heap) {
+    if h.leans.is_empty() { return }
+    let left: Vec<HeapLean> = []
+    for l in h.leans.clone() {
+        let (a, b) = (h.parts[l.a], h.parts[l.b])
+        if !a.on || !b.on {
+            if a.on { h.wake(a.body) }
+            if b.on { h.wake(b.body) }
+            continue
+        }
+        let (up_a, up_b) = (h.up(l.a), h.up(l.b))
+        if up_a && up_b { continue }
+        if up_a && a.shifted(l.at_a, l.way_a) { h.stir(b.body) ; continue }
+        if up_b && b.shifted(l.at_b, l.way_b) { h.stir(a.body) ; continue }
+        left.push(l)
+    }
+    h.leans = left
+}
+/// Along the way by which the parts are sorted.
+@inline
+priv fn Heap.key(h: Heap, v: Vec3) -> f32 { if h.along_z { v.z } else { v.x } }
+/// Every pair that is near each other, and all that is near the floor.
+priv fn Heap.look(mut h: Heap) {
+    h.pairs = 0
+    for m in mut h.mates { m.seen = false }
+    let meet = HeapMeet { n: UP, at: [Vec3 {}; 8], gap: [0.0; 8], many: 0 }
+    let n = h.row.len()
+    for i in 0..n {
+        let a = h.row[i]
+        if !h.parts[a].on { continue }
+        let ba = h.parts[a].body
+        let up_a = ba != HEAP_WORLD && !h.bodies[ba].asleep
+        let (ma, ra) = (h.parts[a].mid, h.parts[a].reach)
+        let end = h.key(ma) + h.key(ra) + HEAP_NEAR + h.far[a]
+        for j in i + 1..n {
+            let b = h.row[j]
+            if h.ends[b] > end { break }
+            let bb = h.parts[b].body
+            if ba == bb || !h.parts[b].on { continue }
+            let (mb, rb) = (h.parts[b].mid, h.parts[b].reach)
+            let near = HEAP_NEAR + h.far[a] + h.far[b]
+            if (ma.y - mb.y).abs() > ra.y + rb.y + near || (ma.z - mb.z).abs() > ra.z + rb.z + near || (ma.x - mb.x).abs() > ra.x + rb.x + near { continue }
+            if !up_a && (bb == HEAP_WORLD || h.bodies[bb].asleep) { continue }
+            h.pairs += 1
+            meet.near = near
+            // always the lower number first, so that a touch is known again whichever lies further left
+            let (p, q) = if a < b { (a, b) } else { (b, a) }
+            if boxes_meet(h.parts[p], h.parts[q], mut meet) { h.touch(p, q, mut meet) }
+        }
+    }
+    // the floor last: whatever presses from above, it has the last word
+    let .Some(floor) = h.floor else { return }
+    for a in 0..h.parts.len() {
+        let b = h.parts[a].body
+        if b == HEAP_WORLD || !h.parts[a].on || h.bodies[b].asleep { continue }
+        if h.parts[a].mid.y - h.parts[a].reach.y < floor + HEAP_NEAR + h.ahead(a.to_u32()) { h.on_floor(a.to_u32(), floor, mut meet) }
+    }
+}
+@overflow(wrap)
+priv fn heap_slot(a: u32, b: u32) -> u64 { let k = a * 0x9E3779B1 ^ b * 0x85EBCA77 ; (k ^ k >> 15).to_u64() % HEAP_TABLE }
+
+/// How far down a corner of it may come in this step.
+priv fn Heap.ahead(h: Heap, part: u32) -> f32 {
+    let g = h.go[h.parts[part].body]
+    ((-g.v.y).max(0.0) + g.w.length() * (h.parts[part].half.length() + h.parts[part].at.length())) * STEP
+}
+priv fn Heap.on_floor(mut h: Heap, a: u32, floor: f32, mut meet: HeapMeet) {
+    let p = h.parts[a]
+    let near = HEAP_NEAR + h.ahead(a)
+    meet.n = UP
+    meet.many = 0
+    let (x, y, z) = (p.x.times(p.half.x), p.y.times(p.half.y), p.z.times(p.half.z))
+    for k in 0..8u32 {
+        let c = p.mid.plus(if k & 1 == 0 { x } else { x.times(-1.0) }).plus(if k & 2 == 0 { y } else { y.times(-1.0) }).plus(if k & 4 == 0 { z } else { z.times(-1.0) })
+        if c.y < floor + near { meet.at[meet.many] = c ; meet.gap[meet.many] = c.y - floor ; meet.many += 1 }
+    }
+    if meet.many > 0 { h.touch(HEAP_FLOOR, a, mut meet) }
+}
+
+/// Puts a touch down with its best four places.
+priv fn Heap.touch(mut h: Heap, a: u32, b: u32, mut meet: HeapMeet) {
+    if a != HEAP_FLOOR && !h.mates.is_empty() {
+        for m in mut h.mates {
+            if m.a != a || m.b != b { continue }
+            let deep: f32 = 0.0
+            for k in 0..meet.many { deep = deep.max(-meet.gap[k]) }
+            m.give = m.give.min(deep)
+            m.seen = true
+            for k in 0..meet.many { meet.gap[k] = meet.gap[k] + m.give }
+        }
+    }
+    if meet.many > 4 { heap_best_four(mut meet) }
+    let floor = a == HEAP_FLOOR
+    let pb = h.parts[b]
+    let (ba, grip, bounce, mid) = if floor { (HEAP_WORLD, pb.grip, pb.bounce, Vec3 {}) } else {
+        let pa = h.parts[a]
+        (pa.body, (pa.grip * pb.grip).sqrt(), pa.bounce.min(pb.bounce), pa.mid)
+    }
+    let t = HeapTouch {
+        a, b, ba, bb: pb.body, n: meet.n, t: Vec3 {}, u: Vec3 {}, first: h.spots.len().to_u32(), many: meet.many.to_u32(), grip, bounce,
+        ra: Vec3 {}, rb: Vec3 {}, wide: 0.0, kt: 0.0, ku: 0.0, kn: 0.0, ft: 0.0, fu: 0.0, fn_: 0.0,
+    }
+    // which directions friction goes by: any two across, but the same ones for the same normal
+    t.t = (if meet.n.x.abs() < 0.7 { RIGHT } else { UP }).cross(meet.n).unit()
+    t.u = meet.n.cross(t.t)
+    let old = h.old_touch(a, b)
+    if old is .Some(o) {
+        // turned into this step's directions
+        let f = o.t.times(o.ft).plus(o.u.times(o.fu))
+        t.ft = f.dot(t.t)
+        t.fu = f.dot(t.u)
+        t.fn_ = o.fn_
+    }
+    for k in 0..meet.many {
+        let own = if floor { pb.way.back().apply(meet.at[k].minus(pb.mid)) } else { h.parts[a].way.back().apply(meet.at[k].minus(mid)) }
+        let s = HeapSpot { own, gap: meet.gap[k], ..NO_HEAP_SPOT }
+        // the place itself for now; `prepare` works out the rest from it
+        s.an = meet.at[k]
+        if old is .Some(o) {
+            let best: f32 = 0.0016
+            for q in o.first..o.first + o.many {
+                let d = h.old_spots[q].own.minus(own)
+                let far = d.dot(d)
+                if far < best { best = far ; s.push = h.old_spots[q].push }
+            }
+        }
+        h.spots.push(s)
+    }
+    h.touches.push(t)
+}
+priv fn Heap.rests(h: Heap, m: HeapMate) -> bool {
+    let (a, b) = (h.parts[m.a].body, h.parts[m.b].body)
+    (a == HEAP_WORLD || h.bodies[a].asleep) && (b == HEAP_WORLD || h.bodies[b].asleep)
+}
+priv fn Heap.old_touch(h: Heap, a: u32, b: u32) -> Option<HeapTouch> {
+    let k = heap_slot(a, b)
+    for _ in 0..HEAP_TABLE {
+        let c = h.table[k]
+        if c == 0 { return .None }
+        if h.old_touches[c - 1].a == a && h.old_touches[c - 1].b == b { return .Some(h.old_touches[c - 1]) }
+        k = (k + 1) % HEAP_TABLE
+    }
+    .None
+}
+/// What sleeps wakes when something that is awake moves against it. Whether anything woke.
+priv fn Heap.wake_touched(mut h: Heap) -> bool {
+    let list: Vec<u32> = []
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        if t.ba == HEAP_WORLD || t.bb == HEAP_WORLD { continue }
+        let (sa, sb) = (h.bodies[t.ba].asleep, h.bodies[t.bb].asleep)
+        if sa == sb { continue }
+        let near = false
+        let quick: f32 = 0.0
+        for s in t.first..t.first + t.many {
+            if h.spots[s].gap > 0.004 { continue }
+            near = true
+            let at = h.spots[s].an
+            quick = quick.max(h.speed_at(t.bb, at).minus(h.speed_at(t.ba, at)).length())
+        }
+        if !near { continue }
+        // a chip that rolls against a slab doesn't wake it
+        let (mover, sleeper) = if sa { (t.bb, t.ba) } else { (t.ba, t.bb) }
+        let share = (h.bodies[mover].mass / h.bodies[sleeper].mass).min(1.0)
+        if quick * share > 0.12 { list.push(sleeper) }
+    }
+    for b in list { h.wake(b) }
+    !list.is_empty()
+}
+
+/// Everything about a touch that stays the same during the step.
+priv fn Heap.prepare(mut h: Heap, c: u64) {
+    let t = h.touches[c]
+    let (a, b) = (h.go[t.ba], h.go[t.bb])
+    let (ca, cb) = (h.bodies[t.ba].at, h.bodies[t.bb].at)
+    let mid = Vec3 {}
+    let many = t.many.to_f32()
+    for s in t.first..t.first + t.many {
+        let at = h.spots[s].an
+        mid = mid.plus(at)
+        let (an, bn) = (at.minus(ca).cross(t.n), at.minus(cb).cross(t.n))
+        let (ia, ib) = (a.i.on(an), b.i.on(bn))
+        let k = a.m + b.m + an.dot(ia) + bn.dot(ib)
+        h.spots[s].an = an
+        h.spots[s].bn = bn
+        h.spots[s].ia = ia
+        h.spots[s].ib = ib
+        h.spots[s].k = if k > 0.0 { 1.0 / k } else { 0.0 }
+        h.spots[s].came = b.v.minus(a.v).dot(t.n) + bn.dot(b.w) - an.dot(a.w)
+        h.spots[s].most = 0.0
+    }
+    mid = mid.times(1.0 / many)
+    t.ra = mid.minus(ca)
+    t.rb = mid.minus(cb)
+    // how far out the places lie: it holds against turning on the spot
+    let wide: f32 = 0.0
+    for s in t.first..t.first + t.many {
+        // r x n is as long as r is across; both from the same middle
+        let d = h.spots[s].bn.minus(t.rb.cross(t.n))
+        wide += d.length()
+    }
+    t.wide = wide / many
+    t.kt = heap_across(a, b, t.ra, t.rb, t.t)
+    t.ku = heap_across(a, b, t.ra, t.rb, t.u)
+    let kn = t.n.dot(a.i.on(t.n)) + t.n.dot(b.i.on(t.n))
+    t.kn = if kn > 0.0 { 1.0 / kn } else { 0.0 }
+    h.touches[c] = t
+}
+priv fn heap_across(a: HeapGo, b: HeapGo, ra: Vec3, rb: Vec3, d: Vec3) -> f32 {
+    let (x, y) = (ra.cross(d), rb.cross(d))
+    let k = a.m + b.m + x.dot(a.i.on(x)) + y.dot(b.i.on(y))
+    if k > 0.0 { 1.0 / k } else { 0.0 }
+}
+
+// ---- the solver: small steps with soft contacts, each first with and then without what pushes them apart
+
+@inline
+priv fn HeapGo.add(mut g: HeapGo, r: Vec3, f: Vec3) {
+    g.v = g.v.plus(f.times(g.m))
+    g.w = g.w.plus(g.i.on(r.cross(f)))
+}
+/// The forces of the last small step again, for they are nearly the same.
+priv fn Heap.warm(mut h: Heap) {
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        let (a, b) = (h.go[t.ba], h.go[t.bb])
+        for s in t.first..t.first + t.many {
+            let q = h.spots[s]
+            let f = t.n.times(q.push)
+            a.v = a.v.minus(f.times(a.m))
+            a.w = a.w.minus(q.ia.times(q.push))
+            b.v = b.v.plus(f.times(b.m))
+            b.w = b.w.plus(q.ib.times(q.push))
+        }
+        let f = t.t.times(t.ft).plus(t.u.times(t.fu))
+        a.add(t.ra, f.times(-1.0))
+        b.add(t.rb, f)
+        a.w = a.w.minus(a.i.on(t.n.times(t.fn_)))
+        b.w = b.w.plus(b.i.on(t.n.times(t.fn_)))
+        h.keep(t.ba, a)
+        h.keep(t.bb, b)
+    }
+}
+@inline
+priv fn Heap.keep(mut h: Heap, b: u32, g: HeapGo) { if g.m > 0.0 { h.go[b].v = g.v ; h.go[b].w = g.w } }
+
+priv fn Heap.solve(mut h: Heap, apart: bool, back: bool) {
+    // a spring of 30 Hz, far beyond what trembles
+    let omega = std.f32.TAU * 30.0
+    let zeta: f32 = 10.0
+    let c1 = HEAP_H * omega * (2.0 * zeta + HEAP_H * omega)
+    let (rate, soft_m, soft_p) = (omega / (2.0 * zeta + HEAP_H * omega), c1 / (1.0 + c1), 1.0 / (1.0 + c1))
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        let (a, b) = (h.go[t.ba], h.go[t.bb])
+        // friction first: what holds from below has the last word
+        let sum: f32 = 0.0
+        for s in t.first..t.first + t.many { sum += h.spots[s].push }
+        let most = t.grip * sum
+        {
+            let d = b.w.minus(a.w).dot(t.n)
+            let was = t.fn_
+            let lim = most * t.wide
+            t.fn_ = (was - t.kn * d).clamp(-lim, lim)
+            let j = t.n.times(t.fn_ - was)
+            a.w = a.w.minus(a.i.on(j))
+            b.w = b.w.plus(b.i.on(j))
+        }
+        {
+            let d = b.v.plus(b.w.cross(t.rb)).minus(a.v).minus(a.w.cross(t.ra))
+            let (wt, wu) = (t.ft, t.fu)
+            let (x, y) = (wt - t.kt * d.dot(t.t), wu - t.ku * d.dot(t.u))
+            let l = (x * x + y * y).sqrt()
+            if l > most { let k = if l > 0.0 { most / l } else { 0.0 } ; x *= k ; y *= k }
+            t.ft = x
+            t.fu = y
+            let j = t.t.times(x - wt).plus(t.u.times(y - wu))
+            a.add(t.ra, j.times(-1.0))
+            b.add(t.rb, j)
+        }
+        for i in 0..t.many {
+            // once from the front, once from the back: always the same way round would push a stack to one side
+            let s = t.first + (if back { t.many - 1 - i } else { i })
+            let q = h.spots[s]
+            let v = b.v.minus(a.v).dot(t.n) + q.bn.dot(b.w) - q.an.dot(a.w)
+            let (bias, mk, pk) = (0.0f32, 1.0f32, 0.0f32)
+            let gap = q.gap + HEAP_SLOP
+            // the street doesn't give; two stones do, a hair, or a pile would tremble
+            if gap > 0.0 { bias = gap / HEAP_H } else if apart && t.a == HEAP_FLOOR { bias = (0.25 * gap / HEAP_H).max(-HEAP_APART) } else if apart { bias = (rate * gap).max(-HEAP_APART) ; mk = soft_m ; pk = soft_p }
+            let j = -q.k * mk * (v + bias) - pk * q.push
+            let now = (q.push + j).max(0.0)
+            j = now - q.push
+            h.spots[s].push = now
+            if now > q.most { h.spots[s].most = now }
+            a.v = a.v.minus(t.n.times(j * a.m))
+            a.w = a.w.minus(q.ia.times(j))
+            b.v = b.v.plus(t.n.times(j * b.m))
+            b.w = b.w.plus(q.ib.times(j))
+        }
+        h.touches[c].ft = t.ft
+        h.touches[c].fu = t.fu
+        h.touches[c].fn_ = t.fn_
+        h.keep(t.ba, a)
+        h.keep(t.bb, b)
+    }
+}
+/// What came quickly goes back a little.
+priv fn Heap.bounce(mut h: Heap) {
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        if t.bounce <= 0.0 { continue }
+        let (a, b) = (h.go[t.ba], h.go[t.bb])
+        let any = false
+        for s in t.first..t.first + t.many {
+            let q = h.spots[s]
+            if q.came > -0.9 || q.most <= 0.0 { continue }
+            let v = b.v.minus(a.v).dot(t.n) + q.bn.dot(b.w) - q.an.dot(a.w)
+            let j = q.k * (-t.bounce * q.came - v)
+            if j <= 0.0 { continue }
+            any = true
+            a.v = a.v.minus(t.n.times(j * a.m))
+            a.w = a.w.minus(q.ia.times(j))
+            b.v = b.v.plus(t.n.times(j * b.m))
+            b.w = b.w.plus(q.ib.times(j))
+        }
+        if any { h.keep(t.ba, a) ; h.keep(t.bb, b) }
+    }
+}
+priv fn Heap.tell(mut h: Heap) {
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        let (quick, push, best) = (0.0f32, 0.0f32, t.first)
+        for s in t.first..t.first + t.many {
+            if h.spots[s].most <= 0.0 { continue }
+            push += h.spots[s].most
+            if -h.spots[s].came > quick { quick = -h.spots[s].came ; best = s }
+        }
+        if quick < h.quiet || push <= 0.0 { continue }
+        let floor = t.a == HEAP_FLOOR
+        let who = if floor { t.b } else { t.a }
+        let at = h.parts[who].mid.plus(h.parts[who].way.apply(h.spots[best].own))
+        // the part named first is the one that was quicker
+        let first = !floor && h.go[t.ba].v.length() > h.go[t.bb].v.length()
+        h.hits.push(if first { HeapHit { part: t.a, other: t.b, at, normal: t.n.times(-1.0), speed: quick, push } } else { HeapHit { part: t.b, other: t.a, at, normal: t.n, speed: quick, push } })
+    }
+}
+priv fn Heap.finish(mut h: Heap) {
+    // which bodies lean on each other: they fall asleep together or not at all
+    let n = h.bodies.len()
+    h.root.clear()
+    h.calm.clear()
+    for b in 0..n { h.root.push(b.to_u32()) ; h.calm.push(true) }
+    for c in 0..h.touches.len() {
+        let (a, b) = (h.touches[c].ba, h.touches[c].bb)
+        if a == HEAP_WORLD || b == HEAP_WORLD || h.go[a].m <= 0.0 || h.go[b].m <= 0.0 { continue }
+        let (x, y) = (h.root_of(a), h.root_of(b))
+        if x < y { h.root[y] = x } else { h.root[x] = y }
+    }
+    // where things fall slowly, slow is slower
+    let light = (h.falls / 9.81).clamp(0.05, 1.0)
+    for b in 1..n {
+        if h.go[b].m <= 0.0 { continue }
+        // the air, and what a tumbling thing loses in itself
+        h.go[b].v = h.go[b].v.times(0.9995).at_most(HEAP_MOST_GO)
+        let w = h.go[b].w.times(0.997).at_most(HEAP_MOST_SPIN)
+        // no torque: what stays is the momentum of its turning, not the speed. It never gains by it
+        let t = h.bodies[b].turn
+        let (x, y) = (t.apply(RIGHT), t.apply(UP))
+        let u = h.bodies[b].was
+        let (ox, oy) = (u.apply(RIGHT), u.apply(UP))
+        let was = h.bodies[b].heavy.turned(ox, oy, ox.cross(oy)).on(w)
+        h.bodies[b].was = t
+        let now = h.bodies[b].light.turned(x, y, x.cross(y))
+        h.go[b].i = now
+        let q = now.on(was)
+        let (e0, e1) = (w.dot(was), q.dot(was))
+        h.go[b].w = if e1 > e0 && e1 > 0.0 { q.times((e0 / e1).max(0.0).sqrt()) } else { q }
+        let (go, spin) = (h.go[b].v.length(), h.go[b].w.length())
+        if h.bodies[b].at.minus(h.bodies[b].from).length() > HEAP_ANYWHERE || heap_angle(h.bodies[b].turn, h.bodies[b].from_turn) > HEAP_ROUND { h.bodies[b].from = h.bodies[b].at ; h.bodies[b].from_turn = h.bodies[b].turn ; h.bodies[b].slow = 0 } else { h.bodies[b].slow += 1 }
+        if h.bodies[b].slow > HEAP_LONG || (go < HEAP_REST_GO * light && spin < HEAP_REST_SPIN * light) { h.bodies[b].still += 1 } else { h.bodies[b].still = 0 }
+        if h.bodies[b].still < HEAP_REST_STEPS { let r = h.root_of(b.to_u32()) ; h.calm[r] = false }
+    }
+    for i in 0..h.parts.len() {
+        let b = h.parts[i].body
+        if b == HEAP_WORLD || !h.parts[i].on { continue }
+        if h.go[b].m <= 0.0 { continue }
+        let t = h.bodies[b].turn
+        h.parts[i].mid = h.bodies[b].at.plus(t.apply(h.parts[i].at))
+        h.parts[i].way = h.parts[i].turn.then(t).tidy()
+        h.parts[i].settle()
+    }
+    // the floor is absolute: what a pile pressed into it in one step comes back at once
+    if h.floor is .Some(floor) {
+        let lift = [0.0f32 for _ in 0..n]
+        let any = false
+        for p in h.parts {
+            if p.body == HEAP_WORLD || h.go[p.body].m <= 0.0 { continue }
+            let up = floor - 0.02 - (p.mid.y - p.reach.y)
+            if up > lift[p.body] { lift[p.body] = up ; any = true }
+        }
+        if any {
+            for b in 1..n {
+                if lift[b] <= 0.0 { continue }
+                h.lifted = h.lifted.max(lift[b])
+                h.bodies[b].at.y = h.bodies[b].at.y + lift[b]
+                h.go[b].v.y = h.go[b].v.y.max(0.0)
+            }
+            for p in mut h.parts { if p.body != HEAP_WORLD { p.mid.y = p.mid.y + lift[p.body] } }
+        }
+    }
+    let slept = [false for _ in 0..n]
+    for b in 1..n {
+        if h.go[b].m <= 0.0 { continue }
+        let r = h.root_of(b.to_u32())
+        if h.calm[r] {
+            h.bodies[b].asleep = true
+            h.go[b] = HeapGo {}
+            slept[b] = true
+        }
+    }
+    for c in 0..h.touches.len() {
+        let t = h.touches[c]
+        if t.ba == HEAP_WORLD || t.bb == HEAP_WORLD || !(slept[t.ba] || slept[t.bb]) || !h.bodies[t.ba].asleep || !h.bodies[t.bb].asleep { continue }
+        let bears = false
+        for q in t.first..t.first + t.many { if h.spots[q].most > 0.0 { bears = true } }
+        if !bears { continue }
+        let now = HeapLean { a: t.a, b: t.b, at_a: h.parts[t.a].mid, at_b: h.parts[t.b].mid, way_a: h.parts[t.a].way, way_b: h.parts[t.b].way }
+        let known = false
+        for i in 0..h.leans.len() { if h.leans[i].a == t.a && h.leans[i].b == t.b { h.leans[i] = now ; known = true } }
+        if !known { h.leans.push(now) }
+    }
+}
+priv fn Heap.root_of(mut h: Heap, b: u32) -> u32 {
+    let r = b
+    while h.root[r] != r { r = h.root[r] }
+    let k = b
+    while h.root[k] != r { let next = h.root[k] ; h.root[k] = r ; k = next }
+    r
+}
+
+// ---- box against box
+
+@inline
+fn HeapPart.axis(p: HeapPart, k: u32) -> Vec3 { if k == 0 { p.x } else if k == 1 { p.y } else { p.z } }
+@inline
+fn along_axis(v: Vec3, k: u32) -> f32 { if k == 0 { v.x } else if k == 1 { v.y } else { v.z } }
+/// How far a box reaches along `n`.
+@inline
+priv fn HeapPart.along(p: HeapPart, n: Vec3) -> f32 { p.half.x * p.x.dot(n).abs() + p.half.y * p.y.dot(n).abs() + p.half.z * p.z.dot(n).abs() }
+
+/// Whether they touch, and where. The normal goes from the first to the second.
+fn boxes_meet(a: HeapPart, b: HeapPart, mut meet: HeapMeet) -> bool {
+    let d = b.mid.minus(a.mid)
+    // the direction in which they are furthest apart, or least deep in each other
+    let (best, which) = (-1.0e9f32, 0u32)
+    for k in 0..3u32 {
+        let n = a.axis(k)
+        let s = d.dot(n).abs() - along_axis(a.half, k) - b.along(n)
+        if s > meet.near { return false }
+        if s > best { best = s ; which = k }
+    }
+    for k in 0..3u32 {
+        let n = b.axis(k)
+        let s = d.dot(n).abs() - along_axis(b.half, k) - a.along(n)
+        if s > meet.near { return false }
+        // the first box is kept as the one with the face unless the other is clearly better: no flicker between the two
+        if s > best + 0.002 { best = s ; which = k + 3 }
+    }
+    let edge = -1.0e9f32
+    let edge_n = Vec3 {}
+    let (ei, ej) = (0u32, 0u32)
+    for i in 0..3u32 {
+        for j in 0..3u32 {
+            let c = a.axis(i).cross(b.axis(j))
+            let l2 = c.dot(c)
+            if l2 < 0.01 { continue }
+            let n = c.times(1.0 / l2.sqrt())
+            let s = d.dot(n).abs() - a.along(n) - b.along(n)
+            if s > meet.near { return false }
+            if s > edge { edge = s ; edge_n = n ; ei = i ; ej = j }
+        }
+    }
+    meet.many = 0
+    if edge > best + 0.004 {
+        let n = if edge_n.dot(d) < 0.0 { edge_n.times(-1.0) } else { edge_n }
+        let (p, q) = (a.mid, b.mid)
+        for k in 0..3u32 {
+            if k != ei { let x = a.axis(k) ; p = p.plus(x.times(if x.dot(n) > 0.0 { along_axis(a.half, k) } else { -along_axis(a.half, k) })) }
+            if k != ej { let x = b.axis(k) ; q = q.plus(x.times(if x.dot(n) > 0.0 { -along_axis(b.half, k) } else { along_axis(b.half, k) })) }
+        }
+        // where the two edges pass each other
+        let (u, v) = (a.axis(ei), b.axis(ej))
+        let r = p.minus(q)
+        let (m, x, y) = (u.dot(v), u.dot(r), v.dot(r))
+        let den = 1.0 - m * m
+        let s = ((m * y - x) / den).clamp(-along_axis(a.half, ei), along_axis(a.half, ei))
+        let t = ((y - m * x) / den).clamp(-along_axis(b.half, ej), along_axis(b.half, ej))
+        meet.n = n
+        meet.at[0] = p.plus(u.times(s)).mix(q.plus(v.times(t)), 0.5)
+        meet.gap[0] = edge
+        meet.many = 1
+        return true
+    }
+    if which < 3 {
+        let n = a.axis(which)
+        let out = if n.dot(d) < 0.0 { n.times(-1.0) } else { n }
+        heap_face(a, which, out, b, mut meet)
+        meet.n = out
+    } else {
+        let n = b.axis(which - 3)
+        let out = if n.dot(d) > 0.0 { n.times(-1.0) } else { n }
+        heap_face(b, which - 3, out, a, mut meet)
+        meet.n = out.times(-1.0)
+    }
+    meet.many > 0
+}
+
+/// The side of `o` that looks at the side `k` of `r`, cut to what lies over it.
+priv fn heap_face(r: HeapPart, k: u32, out: Vec3, o: HeapPart, mut meet: HeapMeet) {
+    let (i, j) = if k == 0 { (1u32, 2u32) } else if k == 1 { (0u32, 2u32) } else { (0u32, 1u32) }
+    let (u, v) = (r.axis(i), r.axis(j))
+    let (hu, hv, hn) = (along_axis(r.half, i), along_axis(r.half, j), along_axis(r.half, k))
+    let (most, w) = (-1.0f32, 0u32)
+    for q in 0..3u32 { let x = o.axis(q).dot(out).abs() ; if x > most { most = x ; w = q } }
+    let n = o.axis(w)
+    let mid = o.mid.minus(n.times(if n.dot(out) > 0.0 { along_axis(o.half, w) } else { -along_axis(o.half, w) })).minus(r.mid)
+    let (p, q) = if w == 0 { (1u32, 2u32) } else if w == 1 { (0u32, 2u32) } else { (0u32, 1u32) }
+    let (e, f) = (o.axis(p).times(along_axis(o.half, p)), o.axis(q).times(along_axis(o.half, q)))
+    // across, up and out of the side
+    let now = [Vec3 {}; 8]
+    let many: u64 = 0
+    for c in [e.plus(f), f.minus(e), e.plus(f).times(-1.0), e.minus(f)] {
+        let x = mid.plus(c)
+        now[many] = Vec3 { x: x.dot(u), y: x.dot(v), z: x.dot(out) - hn }
+        many += 1
+    }
+    for side in 0..4u32 {
+        let next = [Vec3 {}; 8]
+        let made: u64 = 0
+        let lim = if side < 2 { hu } else { hv }
+        let sign: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
+        for c in 0..many {
+            let (x, y) = (now[c], now[(c + 1) % many])
+            let (dx, dy) = ((if side < 2 { x.x } else { x.y }) * sign - lim, (if side < 2 { y.x } else { y.y }) * sign - lim)
+            if dx <= 0.0 && made < 8 { next[made] = x ; made += 1 }
+            if (dx < 0.0 && dy > 0.0) || (dx > 0.0 && dy < 0.0) { if made < 8 { next[made] = x.mix(y, dx / (dx - dy)) ; made += 1 } }
+        }
+        now = next
+        many = made
+        if many == 0 { return }
+    }
+    for c in 0..many {
+        let x = now[c]
+        if x.z > meet.near { continue }
+        meet.at[meet.many] = r.mid.plus(u.times(x.x)).plus(v.times(x.y)).plus(out.times(hn + x.z * 0.5))
+        meet.gap[meet.many] = x.z
+        meet.many += 1
+    }
+}
+/// The deepest, the one furthest from it, and one on either side of the line between them.
+priv fn heap_best_four(mut meet: HeapMeet) {
+    let n = meet.many
+    let a: u64 = 0
+    for k in 1..n { if meet.gap[k] < meet.gap[a] { a = k } }
+    let (b, far) = (a, -1.0f32)
+    for k in 0..n { let d = meet.at[k].minus(meet.at[a]) ; if d.dot(d) > far { far = d.dot(d) ; b = k } }
+    let line = meet.at[b].minus(meet.at[a])
+    let (c, d, up, down) = (a, a, 0.00001f32, -0.00001f32)
+    for k in 0..n {
+        let s = line.cross(meet.at[k].minus(meet.at[a])).dot(meet.n)
+        if s > up { up = s ; c = k }
+        if s < down { down = s ; d = k }
+    }
+    let (at, gap) = (meet.at, meet.gap)
+    let many: u64 = 0
+    for k in 0..n { if k == a || k == b || k == c || k == d { meet.at[many] = at[k] ; meet.gap[many] = gap[k] ; many += 1 } }
+    meet.many = many
+}

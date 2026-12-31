@@ -1,0 +1,368 @@
+/// What is to be seen: the light, the places, soldiers, the tank, fire and smoke, and the weapon in the player's hands.
+namespace game
+
+const EMBER: u32 = 0xFFA23C
+const BONE: u32 = 0xF4EEDF
+
+fn about_y(a: f32) -> kit.Turn { kit.turn_about(kit.UP, a) }
+fn about_x(a: f32) -> kit.Turn { kit.turn_about(kit.RIGHT, a) }
+fn about_z(a: f32) -> kit.Turn { kit.turn_about(kit.vec3(0.0, 0.0, 1.0), a) }
+fn even(k: f32) -> kit.Vec3 { kit.vec3(k, k, k) }
+/// Seconds since a step, as the picture has it now.
+fn age(g: Play, since: u32, between: f32) -> f32 { ((g.clock - since).to_f32() - 1.0 + between).max(0.0) * kit.STEP }
+
+/// The shapes from code: grass at the foot of the walls, hills far away, the flag over the ministry.
+fn own_shapes(level: u32) -> Vec<kit.Mesh> {
+    let grass = kit.Mesh.new()
+    let r = kit.dice(5, "grass")
+    for _ in 0..if level == 0 { 16u32 } else { 34 } {
+        let off = r.unit_f32()
+        let (x, high) = (r.range_f32(-4.0, 4.0), r.range_f32(0.10, 0.34))
+        kit.tuft(mut grass, mut r, kit.vec3(x, 0.0, 0.05 + 0.75 * off * off), high, if level == 0 { 6 } else { 11 }, kit.rgb(0x7C8A3C), kit.rgb(0xC9A85E))
+    }
+    [grass, hills(), flag()]
+}
+fn hills() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let sides: u32 = 144
+    let rings: u32 = 7
+    for i in 0..=sides {
+        for k in 0..rings {
+            let a = i.to_f32() * std.f32.TAU / sides.to_f32()
+            let c = k.to_f32() / (rings - 1).to_f32()
+            let ridge = 0.50 + 0.22 * (a * 5.0 + 0.6).sin() + 0.16 * (a * 11.0 + 2.0).sin() + 0.08 * (a * 23.0 + c * 2.0).sin() + 0.05 * (a * 48.0 + c * 5.0).sin()
+            let far = 140.0 + 170.0 * c
+            let high = -2.0 + 44.0 * ridge * kit.soft(0.0, 1.0, c) * (1.0 + 0.15 * (a * 31.0 + c * 9.0).sin())
+            let at = kit.vec3(a.sin() * far, high, a.cos() * far)
+            let n = kit.vec3(-a.sin(), 1.3, -a.cos()).plus(kit.vec3((a * 31.0 + c * 9.0).sin(), 0.0, (a * 23.0 + c * 7.0).cos()).times(0.7)).unit()
+            let _ = m.painted(at, n, kit.rgb(0x6E7446).mix(kit.rgb(0x756D62), c).light().times(0.85 + 0.25 * (a * 48.0 + c * 11.0).sin()))
+        }
+    }
+    for i in 0..sides { for k in 0..rings - 1 {
+        let (a, b) = (i * rings + k, (i + 1) * rings + k)
+        m.join(a, a + 1, b)
+        m.join(b, a + 1, b + 1)
+    } }
+    m
+}
+/// 3 m by 1.8 m, from the pole along +x, white in the middle of orange. Drovania is a country that never was, and so is its flag.
+fn flag() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let (wide, high): (u32, u32) = (16, 9)
+    for side in [1.0f32, -1.0f32] {
+        let first = m.corners.len().to_u32()
+        for i in 0..=wide { for j in 0..=high {
+            let (u, v) = (i.to_f32() / wide.to_f32(), j.to_f32() / high.to_f32())
+            let wedge = v > 0.18 && (u - 0.5).abs() < (0.80 - v) * 0.36
+            let paint = if wedge { kit.rgb(0xF6F0E0) } else if v < 0.10 { kit.rgb(0x30343A) } else { kit.rgb(0xE8682A) }
+            let c = m.painted(kit.vec3(u * 3.0, v * 1.8 - 0.25 * u * u, 0.10 * (u * 9.0).sin() * u), kit.vec3(0.35 * (u * 9.0).cos() * side, 0.25, side).unit(), paint.light())
+            m.blown(c, u * u, u, i % 5, u * 0.6)
+        } }
+        for i in 0..wide { for j in 0..high {
+            let (a, b) = (first + i * (high + 1) + j, first + (i + 1) * (high + 1) + j)
+            if side > 0.0 { m.join(a, b, b + 1) ; m.join(a, b + 1, a + 1) } else { m.join(a, b + 1, b) ; m.join(a, a + 1, b + 1) }
+        } }
+    }
+    m
+}
+
+fn shown(g: Play, mut p: kit.Picture) {
+    let k = g.hit.between(p)
+    let eye = if g.state == .Menu { title(p.time) } else if g.state == .Won { after(g, p.between) } else { g.eyes.seen(k, p.calm) }
+    p.camera = g.hit.seen(eye, mut p)
+    light(mut p)
+    ground(mut p, g)
+    things(mut p, g)
+    people(mut p, g)
+    the_tank(mut p, g)
+    treasure(mut p, g)
+    fire(mut p, g)
+    if g.state != .Menu { weapon(mut p, g) }
+    hud(mut p, g)
+}
+/// When all is over: a slow look at the wreck, with the ministry and its flag behind.
+fn after(g: Play, between: f32) -> kit.Camera {
+    let a = 0.42 - 0.0011 * ((g.clock - g.ended).to_f32() + between).min(700.0)
+    let from = g.tank.at.plus(kit.vec3(12.5 * a.sin(), 2.3, 12.5 * a.cos()))
+    kit.camera(from, g.tank.at.plus(kit.vec3(-4.6, 2.6, 0.0)), 50.0)
+}
+fn title(t: f32) -> kit.Camera {
+    kit.camera(kit.vec3(-0.75 + 0.22 * (t * 0.21).sin(), 1.18 + 0.05 * (t * 0.33).sin(), -13.6), kit.vec3(-1.05, 1.42, -19.5), 40.0)
+}
+
+/// A low sun behind the player's back when the way begins, and dust in the air.
+fn light(mut p: kit.Picture) {
+    p.sun = kit.vec3(0.55, 0.50, 0.62)
+    p.sun_color = kit.rgb(0xFFDCA8)
+    p.sky = kit.rgb(0x4B7FB4)
+    p.horizon = kit.rgb(0xDCD2BC)
+    p.shade = 0.54
+    p.vivid = 0.9
+    p.haze = 460.0
+    p.exposure = 1.24
+    p.clouds = 0.42
+    p.shadow_reach = 16.0
+    p.wind = kit.Wind { way: kit.vec3(-0.8, 0.0, -0.5), strong: 0.7 }
+}
+
+fn near(p: kit.Picture, at: kit.Vec3, most: f32) -> bool {
+    let d = at.minus(p.camera.at)
+    let far = d.length()
+    far < most && (far < 14.0 || d.dot(p.camera.ahead) > -4.0)
+}
+
+fn ground(mut p: kit.Picture, g: Play) {
+    p.add(kit.Thing { shape: .Plane, at: kit.vec3(32.0, -0.06, -68.0), size: kit.vec3(620.0, 1.0, 620.0), color: kit.rgb(0x8A8455), stuff: .Grass, casts: false })
+    p.add(kit.Thing { shape: .Own(1), at: kit.vec3(32.0, 0.0, -68.0), casts: false, rough: 1.0 })
+    for i in 0..2u32 { for j in 0..12u32 {
+        let at = kit.vec3(-4.0 + 8.0 * i.to_f32(), 0.0, 4.0 - 8.0 * j.to_f32())
+        if near(p, at, 110.0) { p.add(kit.Thing { shape: .Model(ROAD), at, turn: about_y(if (i * 3 + j * 5) % 4 < 2 { 0.0 } else { std.f32.PI }), color: tint_at(at.times(0.37)), casts: false }) }
+    } }
+    for i in 0..8u32 { for j in 0..10u32 {
+        // the depot, and beyond its gate the wider ministry
+        if (j < 4 && i < 6) || (j >= 4 && i > 1) {
+            let at = kit.vec3(12.0 + 8.0 * i.to_f32(), 0.0, -68.0 - 8.0 * j.to_f32())
+            if near(p, at, 110.0) { p.add(kit.Thing { shape: .Model(YARD), at, turn: about_y(((i * 7 + j * 3) % 4).to_f32() * std.f32.HALF_PI), color: tint_at(at.times(0.37)), casts: false }) }
+        }
+    } }
+    // grass where the walls stand
+    let feet: Vec<(f32, f32, f32, f32, u32)> = [(-7.6, 4.0, 0.0, -8.0, 6), (7.6, 4.0, 0.0, -8.0, 6), (13.0, -64.5, 8.0, 0.0, 6), (13.0, -95.5, 8.0, 0.0, 4), (9.7, -68.0, 0.0, -20.0, 2), (55.5, -68.0, 0.0, -8.0, 4), (24.5, -100.0, 0.0, -8.0, 6), (71.5, -100.0, 0.0, -8.0, 6), (28.0, -96.5, 8.0, 0.0, 2), (56.0, -96.5, 8.0, 0.0, 2)]
+    for (x, z, dx, dz, many) in feet {
+        for n in 0..many {
+            let at = kit.vec3(x + dx * n.to_f32(), 0.0, z + dz * n.to_f32())
+            if !near(p, at, 48.0) { continue }
+            // the strip grows from its wall into the place
+            let yaw = if dx != 0.0 { if z == -64.5 || z == -96.5 { std.f32.PI } else { 0.0 } } else if x == -7.6 || x == 9.7 || x == 24.5 { std.f32.HALF_PI } else { -std.f32.HALF_PI }
+            p.add(kit.Thing { shape: .Own(0), at, turn: about_y(yaw), sway: 0.05, casts: false, size: kit.vec3(if n % 2 == 0 { 1.0 } else { -1.0 }, 0.8 + 0.4 * (n.to_f32() * 2.1 + x).sin().abs(), 1.0) })
+        }
+    }
+    for at in g.ground.trees { if near(p, at, 130.0) { p.add(kit.Thing { shape: .Model(OAK), at: at.minus(kit.UP.times(0.1)), turn: about_y(at.x * 1.7), size: even(0.78 + 0.16 * (at.z * 0.9).sin()), sway: 0.25, season: 0.60 }) } }
+}
+
+fn things(mut p: kit.Picture, g: Play) {
+    for q in g.ground.props { if near(p, q.at, 105.0) { p.add(kit.Thing { shape: .Model(q.model), at: q.at, turn: about_y(q.yaw), size: q.size, color: q.tint }) } }
+    // bodies of the houses behind their fronts, with a roof
+    for (at, size) in g.ground.boxes {
+        if !near(p, at, 110.0) { continue }
+        p.add(kit.Thing { shape: .Box, at, size, color: kit.rgb(0xA2927C), stuff: .Stone, rough: 0.95 })
+        p.add(kit.Thing { shape: .Box, at: at.plus(kit.UP.times(size.y * 0.5 + 0.09)), size: kit.vec3(size.x + 0.5, 0.22, size.z + 0.5), color: kit.rgb(0x7A4B38), stuff: .Tile, rough: 0.95 })
+    }
+    for n in 0..GATES {
+        let (at, yaw) = gate_place(n)
+        if !near(p, at, 110.0) { continue }
+        let open = if g.opened[n] == 0 { 0.0f32 } else { kit.soft(0.0, 1.0, age(g, g.opened[n], p.between) * 60.0 / 110.0) }
+        p.add(kit.Thing { shape: .Model(GATE), at: at.plus(kit.RIGHT.turned(yaw).times(-5.9 * open)), turn: about_y(yaw), glow: if g.opened[n] == 0 { 0.0 } else { -1.0 } })
+    }
+    for n in 0..g.ground.drums.len() {
+        let at = g.ground.drums[n]
+        if !near(p, at, 80.0) { continue }
+        if g.burst[n] == 0 { p.add(kit.Thing { shape: .Model(BARREL), at, turn: about_y(n.to_f32() * 1.9), color: tint_at(at) }) }
+        else { p.add(kit.Thing { shape: .Model(RUBBLE), at, turn: about_y(n.to_f32()), size: kit.vec3(0.6, 0.35, 0.6), color: kit.rgb(0x4A443E) }) }
+    }
+    // the flag on the ministry
+    let foot = kit.vec3(48.0, 10.6, -146.4)
+    p.add(kit.Thing { shape: .Cylinder, at: foot.plus(kit.UP.times(3.0)), size: kit.vec3(0.11, 6.0, 0.11), color: kit.rgb(0xB9B6AC), rough: 0.5, metal: 0.6 })
+    p.add(kit.Thing { shape: .Own(2), at: foot.plus(kit.UP.times(4.0)), turn: about_y(2.75), sway: 0.45, rough: 0.9 })
+    for n in 0..g.ground.smoke.len() {
+        let at = g.ground.smoke[n]
+        if at.far_from(p.camera.at) < 90.0 { burns(mut p, g.seed + n, at, 1.0) }
+    }
+    // smoke of the war, far behind
+    for (x, z) in [(-70.0f32, -150.0f32), (120.0, -190.0), (20.0, -230.0)] {
+        p.stream(g.seed + 77, "far", kit.vec3(x, 4.0, z), kit.Burst { look: .Smoke, color: kit.rgb(0x4A4541), count: 16, speed: 5.5, life: 15.0, size: 7.0, falls: -0.35, way: kit.vec3(-0.35, 1.0, -0.2), spread: 0.16, bright: 0.8 })
+    }
+    p.motes(g.seed, "dust", p.camera.at.plus(kit.UP), kit.vec3(16.0, 5.0, 16.0), if g.detail == 0 { 16 } else { 54 }, kit.rgb(0xFFE4B4), 1.1)
+}
+/// Something burns and smokes for as long as one looks.
+fn burns(mut p: kit.Picture, seed: u64, at: kit.Vec3, big: f32) {
+    p.stream(seed, "smoke", at.plus(kit.UP.times(0.7)), kit.Burst { look: .Smoke, color: kit.rgb(0x35312E), count: 16, speed: 2.0 * big, life: 4.6, size: 0.85 * big, falls: -0.5, way: kit.vec3(-0.35, 1.0, -0.25), spread: 0.22, bright: 0.9 })
+    p.stream(seed, "flame", at, kit.Burst { look: .Dust, color: kit.rgb(0xFF7A1E), count: 14, speed: 1.6 * big, life: 0.7, size: 0.55 * big, falls: -2.0, spread: 0.45, bright: 2.0 })
+    p.stream(seed + 1, "flame", at, kit.Burst { look: .Dust, color: kit.rgb(0xFFD27A), count: 7, speed: 1.2 * big, life: 0.45, size: 0.34 * big, falls: -1.6, spread: 0.35, bright: 3.4 })
+    p.lamp(at.plus(kit.UP.times(0.5)), kit.rgb(0xFF9440), 7.0 * big, 1.1 + 0.25 * (p.time * 19.0).sin())
+}
+
+fn people(mut p: kit.Picture, g: Play) {
+    for k in 0..g.foes.len() {
+        let f = g.foes[k]
+        if f.place > g.place && !(g.place < 3 && g.opened[g.place.to_u64()] != 0 && f.place == g.place + 1) { continue }
+        if f.late && !f.awake && f.fell == 0 { continue }
+        if f.fell != 0 && g.clock - f.fell > 700 { continue }
+        if !near(p, f.body.at, 90.0) { continue }
+        p.actor(f.figure)
+        p.held(f.figure, "gun", kit.Thing { shape: .Model(f.weapon()), at: kit.Vec3 {} })
+        if f.fired != 0 && g.clock - f.fired < 4 && f.fell == 0 {
+            let tip = arm(f.weapon()).muzzle
+            let size = 0.34 + 0.12 * ((g.clock % 3).to_f32())
+            p.sprite_on(f.figure, "gun", kit.Sprite { look: .Dust, at: tip, tail: tip, size, color: kit.rgb(EMBER), bright: 7.0 })
+            p.sprite_on(f.figure, "gun", kit.Sprite { look: .Spark, at: tip.plus(kit.vec3(0.0, 0.0, -0.42)), tail: tip, size: 0.13, color: kit.rgb(0xFFE6B0), bright: 9.0 })
+            p.lamp(f.muzzle(), kit.rgb(EMBER), 5.0, 1.5)
+        }
+    }
+}
+
+fn the_tank(mut p: kit.Picture, g: Play) {
+    if g.place < 2 { return }
+    let t = g.tank
+    let k = g.hit.between(p)
+    let at = t.was.mix(t.at, k)
+    if !near(p, at, 120.0) { return }
+    let dead = t.fell != 0
+    let color = if dead { kit.rgb(0x5A514A) } else { kit.rgb(0xFFFFFF) }
+    let rumble = if dead { 0.0f32 } else { 0.006 * (p.time * 43.0).sin() }
+    p.add(kit.Thing { shape: .Model(HULL), at: at.plus(kit.UP.times(rumble)), turn: about_z(-0.018 * t.speed).then(about_y(HULL_YAW)), color })
+    let yaw = t.was_yaw + kit.turn_between(t.was_yaw, t.yaw) * k
+    let kicked = if t.fired != 0 { (1.0 - age(g, t.fired, p.between) / 0.5).max(0.0) } else { 0.0 }
+    let pivot = at.plus(t.pivot().minus(t.at)).plus(kit.UP.times(rumble)).minus(kit.way_of(yaw, 0.0).times(0.22 * kicked))
+    p.add(kit.Thing { shape: .Model(TURRET), at: pivot, turn: about_x(if dead { -0.11 } else { 0.03 * kicked }).then(about_y(yaw)), color })
+    if dead {
+        burns(mut p, g.seed + 400, at.plus(kit.vec3(-0.6, 1.9, 0.1)), 1.7)
+        return
+    }
+    if t.speed.abs() > 0.4 { p.stream(g.seed, "tracks", at.plus(kit.vec3(-3.0 * t.speed.signum(), 0.15, 1.3)), kit.Burst { look: .Smoke, color: kit.rgb(0xC4B292), count: 9, speed: 1.0, life: 1.3, size: 0.5, falls: -0.2, spread: 0.7, bright: 1.0 }) }
+    if t.fired != 0 && g.clock - t.fired < 60 {
+        let tip = pivot.plus(kit.UP.times(0.38)).plus(kit.way_of(yaw, 0.0).times(5.1))
+        let old = age(g, t.fired, p.between)
+        p.burst(g.seed + t.fired.to_u64(), "gun", tip, old, kit.Burst { look: .Smoke, color: kit.rgb(0xD8CDB8), count: 16, speed: 6.0, life: 1.0, size: 0.6, falls: -0.3, way: kit.way_of(yaw, 0.0), spread: 0.5, bright: 1.0 })
+        if old < 0.1 {
+            p.sprite(kit.Sprite { look: .Dust, at: tip, tail: tip, size: 2.4, color: kit.rgb(EMBER), bright: 6.0, fade: 1.0 - old * 10.0 })
+            p.lamp(tip, kit.rgb(EMBER), 16.0, 3.0)
+        }
+    }
+    // where the shell will land: as wide as it hurts, and a second ring that closes in on the moment
+    if t.aims > 0 {
+        let c = ((t.aims.to_f32() + p.between) / TANK_AIMS.to_f32()).min(1.0)
+        let spot = t.goal.plus(kit.UP.times(0.03))
+        let red = kit.rgb(0xFF3A1E)
+        p.ring(spot, about_x(std.f32.HALF_PI), BLAST, 0.10, red, 3.0)
+        p.ring(spot, about_x(std.f32.HALF_PI), BLAST * (1.0 - c).max(0.02), 0.06, red, 2.2)
+        p.lamp(spot.plus(kit.UP.times(0.6)), red, 5.5, 0.5 + 0.7 * c)
+    }
+}
+
+/// What can be taken turns slowly over the ground, in a light of its own.
+fn treasure(mut p: kit.Picture, g: Play) {
+    for n in 0..g.loot.len() {
+        let l = g.loot[n]
+        if l.taken || l.place > g.place + 1 || !near(p, l.at, 60.0) { continue }
+        let gun = l.model < KINDS
+        let up = (if gun { 0.86f32 } else { 0.42 }) + 0.05 * (p.time * 2.1 + n.to_f32()).sin()
+        let color = if gun { kit.rgb(0xFFC04A) } else if l.model == VEST { kit.rgb(0x5AB4FF) } else { kit.rgb(0x62F08A) }
+        p.add(kit.Thing { shape: .Model(l.model), at: l.at.plus(kit.UP.times(up)), turn: about_z(if gun { 0.18 } else { 0.0 }).then(about_y(p.time * 1.1 + n.to_f32())), size: even(if gun { 1.35 } else { 1.15 }) })
+        p.sprite(kit.Sprite { look: .Dust, at: l.at.plus(kit.UP.times(up)), tail: l.at.plus(kit.UP.times(up)), size: 1.5, color, bright: 0.30, fade: 0.8 })
+        p.ring(l.at.plus(kit.UP.times(0.035)), about_x(std.f32.HALF_PI), 0.55, 0.05, color, 1.8)
+        p.lamp(l.at.plus(kit.UP.times(0.5)), color, 2.6, 0.6)
+        if gun && l.at.far_from(g.hero.at) < 14.0 && g.state == .Playing && l.place == g.place { p.label(l.at.plus(kit.UP.times(1.35)), 3.6, kit.rgb(0xFFDFA0), arm_name(l.model)) }
+    }
+}
+
+/// Rounds, rockets, hits, blasts.
+fn fire(mut p: kit.Picture, g: Play) {
+    let k = g.hit.between(p)
+    let hot = kit.rgb(0xFFB45A)
+    for r in g.air {
+        if r.age == 0 { continue }
+        let at = r.at.plus(r.way.times(ROUND_FAST * kit.STEP * (k - 1.0)))
+        let long = 1.5f32.min(r.age.to_f32() * 0.5)
+        // close to the eye it would be a beam across the picture
+        let far = at.far_from(p.camera.at)
+        let fade = kit.soft(1.2, 6.0, far)
+        p.sprite(kit.Sprite { look: .Spark, at, tail: at.minus(r.way.times(long * (0.3 + 0.7 * fade))), size: 0.026 + 0.030 * fade, color: kit.rgb(0xFF7A3A), bright: 7.0, fade: 0.25 + 0.75 * fade })
+        p.sprite(kit.Sprite { look: .Dust, at, tail: at, size: 0.05 + 0.08 * fade, color: kit.rgb(0xFFD8A0), bright: 5.0, fade })
+    }
+    for v in g.shells {
+        let at = v.at.plus(v.way.times(kit.STEP * (k - 1.0)))
+        let way = v.way.unit()
+        p.add(kit.Thing { shape: .Cylinder, at, size: kit.vec3(0.10, 0.55, 0.10), turn: kit.turn_from_to(kit.UP, way), color: kit.rgb(0x59624A), rough: 0.5 })
+        p.sprite(kit.Sprite { look: .Spark, at: at.minus(way.times(0.2)), tail: at.minus(way.times(1.3)), size: 0.34, color: hot, bright: 7.0 })
+        p.lamp(at, hot, 7.0, 1.6)
+        // smoke stays where it flew
+        for n in 1..14u32 {
+            let back = n.to_f32() * 0.75
+            if back > v.age.to_f32() * v.way.length() * kit.STEP { break }
+            let there = at.minus(way.times(back)).plus(kit.UP.times(0.012 * n.to_f32()))
+            p.sprite(kit.Sprite { look: .Smoke, at: there, tail: there, size: 0.22 + 0.045 * n.to_f32(), color: kit.rgb(0xD9D3C6), bright: 1.0, fade: 0.75 * (1.0 - n.to_f32() / 14.0), kind: (n.to_f32() * 0.37) % 1.0 })
+        }
+    }
+    for v in g.seen {
+        let old = age(g, v.born, k)
+        match v.look {
+            .Streak => {
+                let way = v.to.minus(v.at)
+                let far = way.length()
+                if far > 2.0 {
+                    let a = (old * 60.0 / 3.6).min(1.0)
+                    let (from, to) = (v.at.plus(way.times((a - 0.30).max(0.04))), v.at.plus(way.times((a + 0.12).min(1.0))))
+                    p.sprite(kit.Sprite { look: .Spark, at: to, tail: from, size: 0.045, color: kit.rgb(0xFFE2A0), bright: 4.5, fade: 0.8 })
+                }
+            }
+            .Dust => {
+                p.burst(v.seed, "dust", v.at, old, kit.Burst { look: .Smoke, color: kit.rgb(0xCDBFA6), count: 5, speed: 1.5, life: 0.7, size: 0.16, falls: 0.4, way: v.to, spread: 0.45, bright: 1.0 })
+                p.burst(v.seed, "chips", v.at, old, kit.Burst { color: kit.rgb(0xFFCF90), count: 6, speed: 5.0, life: 0.28, size: 0.022, way: v.to, spread: 0.6, bright: 4.0 })
+            }
+            .Sparks => {
+                p.burst(v.seed, "sparks", v.at, old, kit.Burst { color: kit.rgb(0xFFD27A), count: 16, speed: 7.0, life: 0.42, size: 0.028, way: v.to, spread: 0.55, bright: 8.0 })
+                if old < 0.05 { p.lamp(v.at.plus(v.to.times(0.2)), hot, 2.5, 1.2) }
+            }
+            // no blood: dust out of the coat
+            .Cloth => p.burst(v.seed, "coat", v.at, old, kit.Burst { look: .Smoke, color: kit.rgb(0xB9A98C), count: 6, speed: 1.7, life: 0.48, size: 0.14, falls: 0.8, way: v.to, spread: 0.6, bright: 1.0 })
+            .Case => {
+                // a case of brass flies out to the right
+                let at = v.at.plus(v.to.times(old)).minus(kit.UP.times(4.9 * old * old))
+                p.add(kit.Thing { shape: .Cylinder, at, size: kit.vec3(0.008, 0.023, 0.008), turn: about_x(old * 31.0).then(about_z(old * 23.0)), color: kit.rgb(0xE0A94A), metal: 1.0, rough: 0.3, casts: false })
+            }
+            .Blast => {
+                if old < 0.34 {
+                    let a = old / 0.34
+                    p.sprite(kit.Sprite { look: .Dust, at: v.at, tail: v.at, size: 2.6 + 4.4 * a, color: kit.rgb(EMBER), bright: 6.0 * (1.0 - a), fade: 1.0 - a })
+                    p.lamp(v.at.plus(kit.UP.times(0.8)), kit.rgb(EMBER), 18.0, 5.0 * (1.0 - a))
+                }
+                p.burst(v.seed, "fire", v.at, old, kit.Burst { look: .Dust, color: kit.rgb(0xFF8A2A), count: 26, speed: 7.5, life: 0.55, size: 1.1, falls: -1.0, spread: 0.9, bright: 3.4 })
+                p.burst(v.seed, "bits", v.at, old, kit.Burst { color: kit.rgb(0xFFC060), count: 44, speed: 14.0, life: 0.9, size: 0.06, spread: 0.85, bright: 8.0 })
+                p.burst(v.seed, "smoke", v.at.plus(kit.UP.times(0.4)), old, kit.Burst { look: .Smoke, color: kit.rgb(0x4B4540), count: 24, speed: 5.0, life: 1.65, size: 0.95, falls: -1.1, spread: 0.8, bright: 0.9 })
+            }
+        }
+    }
+}
+
+/// The weapon with both hands. It kicks, dips when it is changed, and turns its magazine to the eye when that is changed.
+fn weapon(mut p: kit.Picture, g: Play) {
+    if g.state == .Lost || g.state == .Won { return }
+    let k = g.hit.between(p)
+    let a = arm(g.hand)
+    let kick = g.kick_was + (g.kick - g.kick_was) * k
+    let dip = if g.swaps > 0 { let half = SWAP_STEPS.to_f32() * 0.5 ; 1.0 - ((g.swaps.to_f32() - k - half) / half).abs().min(1.0) } else { 0.0 }
+    // 0 to 1 through the reload, and how far the weapon is turned over in it
+    let done = if g.reloads > 0 { 1.0 - (g.reloads.to_f32() - k).max(0.0) / a.reload.to_f32() } else { 0.0 }
+    let over = kit.soft(0.0, 0.16, done) * kit.soft(1.0, 0.86, done)
+    // it rises to the eye when somebody is aimed at
+    let shake = 0.0022 * (p.time * 2.3).sin()
+    let at = a.at.plus(kit.vec3(-0.045 * over, shake + 0.012 * kick + 0.055 * over - 0.42 * dip, 0.055 * kick * a.kick + 0.03 * over))
+    let turn = about_z(-0.52 * over).then(about_x(0.10 * kick * a.kick + 0.30 * over - 0.95 * dip)).then(about_y(0.030 + 0.22 * over))
+    let gun = g.eyes.hand(p.camera, k, p.calm, kit.Thing { shape: .Model(g.hand), at, turn, casts: false })
+    p.add(gun)
+    p.add(kit.Thing { shape: .Model(HAND_R), casts: false, ..gun })
+    // the left hand goes down for a new magazine, comes back with it, and takes hold again
+    let away = kit.soft(0.12, 0.34, done) * kit.soft(0.74, 0.56, done)
+    let well = kit.soft(0.04, 0.16, done) * kit.soft(0.98, 0.84, done)
+    let place = a.left.mix(kit.vec3(-0.010, -0.10, if g.hand == PISTOL { 0.02 } else { -0.10 }), well).plus(kit.vec3(-0.05, -0.34, 0.12).times(away))
+    p.add(kit.Thing { shape: .Model(HAND_L), at: gun.point(place), turn: gun.turn, casts: false })
+    if g.fired == 0 { return }
+    let old = age(g, g.fired, k)
+    let tip = gun.point(a.muzzle)
+    let way = p.camera.ahead
+    if old < 0.05 {
+        let big = 0.7 + 0.6 * a.kick
+        // never twice the same: three uneven tongues and a pointed one ahead
+        let r = kit.dice(g.fired.to_u64(), "tongues")
+        let turned = r.range_f32(0.0, 2.0)
+        p.sprite(kit.Sprite { look: .Dust, at: tip.plus(way.times(0.06)), tail: tip.plus(way.times(0.06)), size: 0.20 * big, color: kit.rgb(EMBER), bright: 4.0, fade: 0.9 - old * 12.0 })
+        p.sprite(kit.Sprite { look: .Spark, at: tip.plus(way.times(0.32 * big)), tail: tip, size: 0.050 * big, color: kit.rgb(0xFFF0C8), bright: 7.0 })
+        for n in 0..5u32 {
+            let b = turned + n.to_f32() * 1.257 + r.range_f32(-0.4, 0.4)
+            let out = p.camera.right().times(b.cos()).plus(p.camera.up.times(b.sin())).times(r.range_f32(0.035, 0.085) * big)
+            p.sprite(kit.Sprite { look: .Spark, at: tip.plus(out).plus(way.times(0.08)), tail: tip, size: 0.020 * big, color: kit.rgb(0xFFC870), bright: 5.0 })
+        }
+        p.lamp(tip.plus(kit.UP.times(0.05)), kit.rgb(EMBER), 7.0, 1.6)
+    }
+    if old < 0.5 && a.kick > 0.4 { p.burst(g.fired.to_u64(), "puff", tip, old, kit.Burst { look: .Smoke, color: kit.rgb(0xDAD2C2), count: 3, speed: 0.9, life: 0.5, size: 0.06, falls: -0.5, way, spread: 0.3, bright: 1.0 }) }
+}

@@ -1,0 +1,69 @@
+/// The Anvil, a belt-fed machine gun with a box below it: its grip at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Lmg {}
+
+priv fn anvil_steel(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), p.y, p.z)
+    let d = bx(p, 0.0, 0.052, -0.080, 0.028, 0.034, 0.175, 0.007)
+    d = carve.low(d, bx(p, 0.0, 0.094, -0.105, 0.030, 0.014, 0.100, 0.008))            // feed cover
+    for z in [-0.045f32, -0.105, -0.165] { d = carve.high(d, -bx(p, 0.0, 0.110, z, 0.018, 0.005, 0.012, 0.002)) }
+    // barrel in a jacket full of holes
+    let around = carve.ring(carve.at3(p.x, p.z, p.y - 0.062), 6.0)
+    let jacket = carve.sdf_onion(rod(p, 0.0, 0.062, -0.50, -0.24, 0.0235), 0.0024)
+    jacket = carve.high(jacket, (p.z + 0.37).abs() - 0.125)
+    let hole = carve.sdf_ellipsoid(carve.at3(around.x - 0.0235, every(p.z, 0.034), around.z), carve.at3(0.010, 0.0115, 0.0065))
+    d = carve.low(d, carve.high(jacket, -hole))
+    d = carve.low(d, rod(p, 0.0, 0.062, -0.665, -0.24, 0.0125))
+    let flash = carve.sdf_cylinder(p, carve.at3(0.0, 0.062, -0.705), carve.at3(0.0, 0.062, -0.640), 0.0165 - 0.10 * (p.z + 0.67))
+    d = carve.low(d, carve.high(flash * 0.9, -bx(carve.at3(p.x, p.y, p.z), 0.0, 0.062, -0.680, 0.0032, 0.03, 0.018, 0.002)))
+    d = carve.high(d, -rod(p, 0.0, 0.062, -0.75, -0.66, 0.0085))
+    d = carve.low(d, bx(p, 0.0, 0.106, -0.510, 0.0030, 0.026, 0.006, 0.001))
+    d = carve.low(d, bx(p, 0.0, 0.076, -0.510, 0.013, 0.018, 0.010, 0.003))
+    // two legs folded back along it
+    d = carve.low(d, pill(q, (0.012, 0.028, -0.500), (0.024, 0.018, -0.255), 0.0062))
+    d = carve.low(d, pill(q, (0.024, 0.018, -0.262), (0.024, 0.006, -0.245), 0.0090))
+    // the handle to carry it
+    d = carve.low(d, pill(p, (0.0, 0.100, -0.225), (0.0, 0.150, -0.215), 0.0055))
+    d = carve.low(d, pill(p, (0.0, 0.100, -0.125), (0.0, 0.150, -0.135), 0.0055))
+    d = carve.low(d, bx(p, -0.036, 0.060, -0.030, 0.014, 0.006, 0.009, 0.003))
+    d = carve.low(d, rod(q, 0.012, 0.056, 0.08, 0.20, 0.0075))
+    carve.low(d, carve.high(carve.sdf_onion(bx(p, 0.0, 0.002, -0.040, 0.02, 0.021, 0.030, 0.012), 0.0024), p.x.abs() - 0.006))
+}
+priv fn anvil_dark(p: carve.V3) -> f32 {
+    let g = tipped(p, -0.040, 0.022, 0.28)
+    let d = carve.sdf_round_box(g, carve.at3(0.0175, 0.060, 0.0240), 0.012) + 0.0016 * (g.y * 420.0).sin().max(0.0)
+    d = carve.low(d, carve.sdf_cylinder(p, carve.at3(0.0, 0.152, -0.232), carve.at3(0.0, 0.152, -0.118), 0.0115))
+    d = carve.low(d, bx(p, 0.0, 0.040, 0.225, 0.0185, 0.052, 0.050, 0.012))
+    d = carve.low(d, bx(p, 0.0, 0.030, 0.278, 0.0215, 0.070, 0.010, 0.007))
+    carve.low(d, bx(p, 0.0, 0.032, -0.300, 0.030, 0.016, 0.060, 0.009))
+}
+priv fn anvil_box(p: carve.V3) -> f32 {
+    let d = bx(p, -0.016, -0.050, -0.125, 0.050, 0.062, 0.078, 0.007)
+    let rib = carve.high(bx(p, -0.016, -0.050, -0.125, 0.0525, 0.055, 0.0805, 0.004), 0.006 - every(p.z + 0.125, 0.052))
+    d = carve.low(d, rib)
+    carve.low(d, bx(p, -0.016, 0.010, -0.125, 0.053, 0.006, 0.081, 0.004))
+}
+priv fn anvil_belt(p: carve.V3) -> f32 {
+    // cartridges on their way up into the cover, on the left
+    let d: f32 = 1.0
+    for k in 0..5u64 {
+        let a = k.to_f32() * 0.42
+        let (x, y) = (-0.032 - 0.020 * a.sin(), 0.018 + 0.066 * a / 1.68)
+        d = carve.low(d, carve.low(rod(p, x, y, -0.165, -0.105, 0.0062), pill(p, (x, y, -0.165), (x, y, -0.182), 0.0038)))
+    }
+    d
+}
+impl carve.Shape for Lmg {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.09, -0.14, -0.73), carve.at3(0.07, 0.19, 0.31)) }
+    fn grain(f: Self) -> f32 { 0.0018 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(carve.low(anvil_steel(p), anvil_dark(p)), carve.low(anvil_box(p), anvil_belt(p))) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let (s, k, b, c) = (anvil_steel(at.p), anvil_dark(at.p), anvil_box(at.p), anvil_belt(at.p))
+        let least = carve.low(carve.low(s, k), carve.low(b, c))
+        if c <= least { carve.Paint { color: carve.V3.srgb(196u8, 142u8, 66u8).mul(0.5 + 0.5 * at.open), rough: 0.36, metal: 1.0 } }
+        else if b <= least { old_paint(at, carve.V3.srgb(92u8, 98u8, 66u8), 0.12) }
+        else if k <= least { polymer(at, carve.V3.srgb(56u8, 54u8, 48u8)) } else { dark_steel(at) }
+    }
+}

@@ -1,0 +1,186 @@
+/// A soldier of the Drovanian army: helmet, gas mask, plates and pouches. The weapon is a file of its own, held at the joint "gun".
+namespace models
+
+@derive(Copy)
+pub struct Soldier {}
+
+priv fn egg(p: carve.V3, x: f32, y: f32, z: f32, a: f32, b: f32, c: f32) -> f32 {
+    carve.sdf_ellipsoid(p.sub(carve.at3(x, y, z)), carve.at3(a, b, c))
+}
+priv fn man_cloth(q: carve.V3) -> f32 {
+    let folds = 0.010 * noise(q, 7.0, 61u32) + 0.004 * (q.y * 46.0 + 7.0 * noise(q, 5.0, 62u32)).sin()
+    // jacket
+    let d = egg(q, 0.0, 1.27, -0.005, 0.185, 0.26, 0.118)
+    d = carve.sdf_smin_cubic(d, egg(q, 0.0, 1.00, -0.005, 0.168, 0.15, 0.122), 0.05)
+    d = carve.sdf_smin_cubic(d, pill(q, (0.10, 1.445, -0.005), (0.205, 1.43, -0.005), 0.072), 0.04)
+    // sleeves
+    d = carve.sdf_smin_cubic(d, pill(q, (0.212, 1.425, -0.002), (0.36, 1.19, -0.045), 0.066), 0.02)
+    d = carve.sdf_smin_cubic(d, pill(q, (0.36, 1.19, -0.045), (0.452, 0.988, 0.052), 0.053), 0.02)
+    // trousers, wide over the boots
+    d = carve.sdf_smin_cubic(d, pill(q, (0.105, 0.90, 0.0), (0.125, 0.52, 0.026), 0.094), 0.03)
+    d = carve.sdf_smin_cubic(d, pill(q, (0.125, 0.50, 0.024), (0.130, 0.275, -0.020), 0.074), 0.02)
+    d = carve.sdf_smin_cubic(d, bx(q, 0.205, 0.70, 0.005, 0.022, 0.075, 0.062, 0.014), 0.012)       // pocket on the thigh
+    d + folds * 0.75
+}
+priv fn man_vest(q: carve.V3, p: carve.V3) -> f32 {
+    let d = carve.high(egg(q, 0.0, 1.27, 0.0, 0.212, 0.31, 0.158), (q.y - 1.265).abs() - 0.185) - 0.004
+    d = carve.high(d, 0.0 - carve.sdf_cylinder(q, carve.at3(0.235, 1.43, -0.2), carve.at3(0.235, 1.43, 0.2), 0.095))
+    d = carve.low(d, bx(q, 0.0, 1.31, 0.142, 0.118, 0.125, 0.022, 0.016))
+    d = carve.low(d, bx(q, 0.0, 1.30, -0.150, 0.125, 0.150, 0.026, 0.016))
+    d = carve.low(d, bx(q, 0.098, 1.47, 0.0, 0.026, 0.020, 0.125, 0.010))
+    // pouches for magazines
+    for x in [0.0f32, 0.077] { d = carve.low(d, bx(q, x, 1.165, 0.176, 0.033, 0.072, 0.024, 0.009)) }
+    d = carve.low(d, bx(q, x_flap(q), 1.222, 0.180, 0.034, 0.018, 0.026, 0.006))
+    // belt, bags at the hips, a radio, a small pack
+    d = carve.low(d, carve.high(egg(q, 0.0, 1.03, 0.0, 0.190, 0.30, 0.142), (q.y - 1.030).abs() - 0.026) - 0.004)
+    d = carve.low(d, bx(q, 0.188, 0.985, 0.012, 0.028, 0.066, 0.052, 0.012))
+    d = carve.low(d, bx(p, 0.115, 1.375, 0.170, 0.026, 0.058, 0.018, 0.007))
+    d = carve.low(d, pill(p, (0.128, 1.42, 0.168), (0.150, 1.60, 0.120), 0.0065))
+    carve.low(d, carve.sdf_smin_cubic(bx(q, 0.0, 1.285, -0.205, 0.118, 0.150, 0.048, 0.034), bx(q, 0.0, 1.20, -0.255, 0.082, 0.070, 0.022, 0.016), 0.012))
+}
+priv fn x_flap(q: carve.V3) -> f32 { if q.x < 0.038 { 0.0 } else { 0.077 } }
+priv fn man_helmet(q: carve.V3) -> f32 {
+    let edge = 1.728 - 0.10 * carve.ramp(0.05, -0.05, q.z) + 0.012 * carve.ramp(0.08, 0.14, q.z)
+    let d = carve.high(egg(q, 0.0, 1.752, -0.012, 0.134, 0.136, 0.158), edge - q.y)
+    d = carve.high(d, -carve.high(egg(q, 0.0, 1.745, -0.005, 0.110, 0.118, 0.132), q.y - 1.80))
+    d = carve.low(d, carve.high(egg(q, 0.0, 1.752, -0.012, 0.141, 0.143, 0.165), (q.y - edge - 0.004).abs() - 0.007))
+    // band with goggles pushed up on it
+    d = carve.low(d, carve.high(egg(q, 0.0, 1.752, -0.012, 0.139, 0.141, 0.163), (q.y - 1.785 + 0.15 * q.z).abs() - 0.012))
+    d = carve.sdf_smin_cubic(d, bx(tipped(q, 1.800, 0.128, 0.42), 0.038, 0.0, 0.0, 0.034, 0.024, 0.017, 0.012), 0.006)
+    carve.low(d, bx(q, 0.0, 1.862, 0.075, 0.020, 0.016, 0.020, 0.005))
+}
+priv fn man_mask(q: carve.V3) -> f32 {
+    let d = egg(q, 0.0, 1.690, 0.010, 0.090, 0.128, 0.104)
+    d = carve.low(d, pill(q, (0.0, 1.50, -0.010), (0.0, 1.62, 0.0), 0.070))                                   // a scarf at the neck
+    d = carve.low(d, carve.sdf_torus(carve.at3(q.x, q.y - 1.525 - 0.10 * q.z, q.z + 0.004), 0.078, 0.030))
+    d = carve.sdf_smin_cubic(d, egg(q, 0.0, 1.655, 0.082, 0.058, 0.060, 0.052), 0.020)
+    let n = carve.at3(0.42, -0.05, 0.90)
+    let c = carve.at3(0.040, 1.712, 0.092)
+    d = carve.low(d, carve.sdf_cylinder(q, c, c.add(n.mul(0.022)), 0.032) - 0.003)
+    let f = carve.at3(0.046, 1.630, 0.100)
+    let ribs = 0.002 * carve.ramp(0.003, 0.001, every(q.sub(f).dot(carve.at3(0.62, -0.22, 0.75)), 0.013))
+    d = carve.low(d, carve.sdf_cylinder(q, f, f.add(carve.at3(0.62, -0.22, 0.75).mul(0.052)), 0.030) - 0.002 + ribs)
+    carve.low(d, carve.sdf_cylinder(q, carve.at3(0.0, 1.648, 0.12), carve.at3(0.0, 1.644, 0.146), 0.019))
+}
+priv fn mask_glass(q: carve.V3) -> f32 { q.sub(carve.at3(0.050, 1.711, 0.114)).length() - 0.027 }
+priv fn man_hard(q: carve.V3) -> f32 {
+    // boots, knees, elbows, gloves
+    let d = pill(q, (0.130, 0.30, -0.028), (0.130, 0.10, -0.040), 0.062)
+    d = carve.sdf_smin_cubic(d, bx(q, 0.130, 0.055, 0.030, 0.050, 0.046, 0.125, 0.034), 0.030)
+    d = carve.low(d, bx(q, 0.130, 0.014, 0.030, 0.055, 0.016, 0.134, 0.010))
+    d = carve.low(d, egg(q, 0.127, 0.500, 0.080, 0.062, 0.082, 0.042))
+    d = carve.low(d, egg(q, 0.372, 1.182, -0.085, 0.050, 0.062, 0.036))
+    let w = carve.at3(0.470, 0.950, 0.070)
+    d = carve.low(d, pill(q, (0.452, 0.985, 0.054), (0.478, 0.932, 0.080), 0.041))
+    d = carve.low(d, egg(q, 0.488, 0.905, 0.092, 0.036, 0.050, 0.044))
+    for k in 0..4u64 {
+        let z = 0.062 + 0.020 * k.to_f32()
+        d = carve.low(d, chain(q, [(0.500, 0.888, z), (0.512, 0.856, z + 0.006), (0.494, 0.838, z + 0.008), (0.474, 0.848, z + 0.006)], 0.0125))
+    }
+    carve.low(d, chain(q, [(0.468, 0.915, 0.115), (0.462, 0.885, 0.136), (0.474, 0.862, 0.142)], 0.0130))
+}
+/// It lies hidden inside whatever weapon hangs on it.
+priv fn man_stub(p: carve.V3) -> f32 { bx(p, -0.095, 1.440, 0.365, 0.014, 0.014, 0.060, 0.004) }
+
+impl carve.Shape for Soldier {
+    fn figure(f: Self) -> Option<carve.Figure> {
+        let hands: Vec<carve.Do> = [.Elbow("arm.R", (-0.65, -0.9, -0.25)), .Elbow("arm.L", (0.45, -1.0, -0.05)),
+            .Hold("arm.R", "gun", (-0.030, -0.055, -0.115)), .Hold("arm.L", "gun", (0.030, -0.045, 0.125))]
+        let low: Vec<carve.Do> = [.Turn("sling", 30.0, 16.0, 0.0)]
+        let high: Vec<carve.Do> = [.Turn("sling", 0.0, 0.0, 0.0), .Turn("gun", 0.0, 0.0, 0.0), .Turn("head", 7.0, 0.0, -7.0)]
+        for d in hands { low.push(d.clone()) ; high.push(d.clone()) }
+        let idle = low.clone()
+        idle.push(.Swing("head", (0.0, 14.0, 0.0), 1, 0.17))
+        idle.push(.Swing("chest", (1.2, 0.0, 0.0), 1, 0.0))
+        let walk = high.clone()
+        walk.push(.Swing("sling", (1.5, 0.0, 0.0), 2, 0.05))
+        let run = low.clone()
+        run.push(.Swing("sling", (3.0, 6.0, 0.0), 1, 0.12))
+        let aim = high.clone()
+        aim.push(.Turn("chest", 5.0, 0.0, 0.0))
+        aim.push(.Swing("chest", (0.8, 0.0, 0.0), 1, 0.0))
+        let stand: Vec<carve.Do> = [.Stand]
+        for d in high { stand.push(d.clone()) }
+        let start = carve.Key { at: 0.0, does: high.clone() }
+        .Some(carve.Figure {
+            lines: [
+                carve.Line { name: "back", does: .Back, points: [(0.0, 0.95, 0.0), (0.0, 1.15, 0.0), (0.0, 1.40, 0.0)], thick: 0.15 },
+                carve.Line { name: "neck", does: .Neck, points: [(0.0, 1.50, 0.0), (0.0, 1.61, 0.0), (0.0, 1.86, 0.01)], thick: 0.11, zone: 1 },
+                carve.Line { name: "leg", does: .Leg, both: true, points: [(0.105, 0.92, 0.0), (0.125, 0.50, 0.032), (0.130, 0.075, -0.045), (0.130, 0.014, 0.100)], thick: 0.080, zone: 2 },
+                carve.Line { name: "arm", does: .Arm, both: true, points: [(0.212, 1.425, 0.0), (0.36, 1.19, -0.045), (0.470, 0.950, 0.070)], thick: 0.060, zone: 3 },
+                carve.Line { name: "sling", does: .Stiff, points: [(0.0, 1.40, 0.0), (-0.095, 1.405, 0.33)], thick: 0.01, zone: 4 },
+                carve.Line { name: "gun", on: "sling", does: .Stiff, points: [(-0.095, 1.405, 0.33), (-0.095, 1.405, 0.55)], thick: 0.02, zone: 5 },
+            ]
+            moves: [
+                .RestWith("Idle", idle), .RestWith("Aim", aim), .GoWith("Walk", .Walk, 1.5, walk), .GoWith("Run", .Trot, 3.8, run),
+                .Act("Hit", 0.5, [start.clone(),
+                    carve.Key { at: 0.10, comes: .Hard, does: [.Turn("chest", -14.0, -16.0, 5.0), .Turn("head", -8.0, -6.0, 0.0), .Body(0.0, -0.05, -0.07)] },
+                    carve.Key { at: 0.50, does: stand.clone() },
+                ]),
+                .Act("Fall", 1.3, [start.clone(),
+                    carve.Key { at: 0.14, comes: .Hard, does: [.Turn("chest", -20.0, 14.0, 6.0), .Turn("head", 10.0, 0.0, 0.0), .Body(0.0, -0.06, -0.12)] },
+                    carve.Key { at: 0.42, comes: .Through, does: [.Free("arm.L"), .Turn("arm.L.upper", 20.0, 0.0, -48.0), .Turn("arm.L.lower", -20.0, 0.0, 0.0), .Body(0.03, -0.38, -0.32), .Turn("hips", -30.0, 6.0, 4.0), .Turn("chest", -8.0, 6.0, 4.0)] },
+                    carve.Key { at: 0.72, comes: .Even, does: [.Free("arm.R"), .Turn("arm.R.upper", 10.0, 0.0, 58.0), .Turn("arm.R.lower", -28.0, 0.0, 0.0), .Put("gun", (-0.62, 0.14, 0.02)), .Turn("gun", 4.0, 40.0, 80.0),
+                        .Body(0.04, -0.74, -0.56), .Turn("hips", -80.0, 4.0, 2.0), .Turn("chest", 4.0, 0.0, 0.0), .Turn("arm.L.upper", 0.0, 0.0, -72.0), .Put("leg.L", (0.22, 0.06, 0.30)), .Put("leg.R", (-0.14, 0.05, 0.36))] },
+                    carve.Key { at: 0.90, does: [.Body(0.04, -0.69, -0.58), .Turn("hips", -88.0, 2.0, 0.0), .Turn("chest", 6.0, 0.0, 0.0), .Turn("head", -4.0, 18.0, 0.0), .Put("gun", (-0.66, 0.05, 0.05)), .Turn("gun", 0.0, 46.0, 88.0)] },
+                    carve.Key { at: 1.30, does: [.Body(0.04, -0.70, -0.58), .Turn("chest", 0.0, 0.0, 0.0), .Turn("head", 2.0, 34.0, 0.0), .Put("leg.L", (0.30, 0.06, 0.33)), .Put("leg.R", (-0.16, 0.05, 0.42))] },
+                ]),
+            ]
+        })
+    }
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.62, -0.02, -0.33), carve.at3(0.62, 1.95, 0.66)) }
+    fn grain(f: Self) -> f32 { 0.0062 }
+    fn body(f: Self, p: carve.V3) -> f32 {
+        let q = carve.at3(p.x.abs(), p.y, p.z)
+        carve.low(carve.low(man_cloth(q), man_vest(q, p)), carve.low(carve.low(man_helmet(q), man_mask(q)), carve.low(man_hard(q), man_stub(p))))
+    }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.y > 1.5 { 1.6 } else { 1.0 } }
+    fn zone(f: Self, p: carve.V3) -> u32 {
+        let x = p.x.abs()
+        if p.z > 0.29 { return 5 }
+        if p.y > 1.56 { return 1 }
+        // the arm is all that lies beyond this slanting line
+        if x > 0.225 + 0.55 * carve.held(1.42 - p.y, 0.0, 0.2) && p.y > 0.75 { return 3 }
+        if p.y < 0.90 { return 2 }
+        0
+    }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let weave = carve.Noise { seed: 63 }.perlin3(p.x * 210.0, p.y * 210.0, p.z * 210.0).value
+        f.body(p) + 0.0007 * weave + 0.0022 * noise(p, 26.0, 64u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        let q = carve.at3(p.x.abs(), p.y, p.z)
+        let (c, v, h, m, k) = (man_cloth(q), man_vest(q, p), man_helmet(q), man_mask(q), man_hard(q))
+        let least = carve.low(carve.low(c, v), carve.low(h, carve.low(m, k)))
+        let blot = noise(p, 7.5, 65u32)
+        let blot2 = noise(p, 9.5, 66u32)
+        let camo = if blot > 0.13 { carve.V3.srgb(66u8, 70u8, 48u8) } else if blot2 > 0.13 { carve.V3.srgb(98u8, 78u8, 54u8) } else { carve.V3.srgb(118u8, 122u8, 88u8) }
+        let orange = carve.V3.srgb(214u8, 96u8, 28u8)
+        let (color, rough, metal) = (camo, 0.92f32, 0.0f32)
+        if man_stub(p) < least { color = carve.V3.srgb(40u8, 40u8, 40u8) }
+        else if h <= least {
+            color = camo.mul(0.85)
+            if (q.y - 1.785 + 0.15 * q.z).abs() < 0.013 { color = orange }
+            if q.z > 0.09 && q.y > 1.772 && q.y < 1.836 && q.x < 0.076 { color = carve.V3.srgb(36u8, 36u8, 36u8) ; rough = 0.35 }
+        }
+        else if m <= least {
+            color = if p.y < 1.575 { carve.V3.srgb(104u8, 92u8, 66u8) } else { carve.V3.srgb(44u8, 44u8, 42u8) }
+            rough = if p.y < 1.575 { 0.95 } else { 0.55 }
+            if mask_glass(q) < 0.0 && q.z > 0.106 && q.y > 1.68 { color = carve.V3.srgb(176u8, 104u8, 34u8) ; rough = 0.12 }
+            else if q.y < 1.655 && q.z > 0.115 && q.x > 0.03 { color = carve.V3.srgb(92u8, 98u8, 78u8) }
+        }
+        else if v <= least { color = carve.V3.srgb(74u8, 72u8, 50u8) ; rough = 0.88 }
+        else if k <= least {
+            color = if p.y < 0.36 { carve.V3.srgb(58u8, 44u8, 32u8) } else { carve.V3.srgb(48u8, 47u8, 43u8) }
+            rough = 0.7
+        }
+        else if p.x > 0.2 && (p.y - 1.325 + 0.30 * (p.x - 0.28)).abs() < 0.034 { color = orange }
+        let patch = noise(p, 5.0, 67u32)
+        let dirt = carve.held((1.0 - at.open) * 1.05 + 0.25 * patch, 0.0, 0.85)
+        let dust = carve.held(carve.ramp(0.55, 0.0, p.y) * 0.55 + 0.2 * patch, 0.0, 0.6)
+        let rubbed = carve.held(at.edge * 0.7, 0.0, 0.35)
+        let a = carve.blend(carve.blend(color, color.mul(0.25), dirt), carve.V3.srgb(148u8, 130u8, 100u8), dust)
+        carve.Paint { color: carve.blend(a, carve.V3.srgb(176u8, 168u8, 140u8), rubbed), rough: carve.held(rough + 0.2 * dust, 0.05, 1.0), metal }
+    }
+}

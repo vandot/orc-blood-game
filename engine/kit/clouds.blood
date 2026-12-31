@@ -1,0 +1,40 @@
+/// Shadows of clouds that drift over the land. One line in `draw`, and ground, plants, figures, water and haze lie in them:
+///
+///     p.cloud_shade = .Some(kit.CloudShade { much: 0.5 })
+///
+/// They go with the wind (`p.wind.way`), follow the sun up and down every slope, and are worked out from `p.time`, so the same moment
+/// always looks the same. They are only a picture: no rule of a game knows of them.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct CloudShade {
+    /// How much of the land lies in shade: 0 none, 0.5 half of it, 1 nearly all.
+    pub much: f32 = 0.45
+    /// How wide a cloud is, metres.
+    pub large: f32 = 70.0
+    /// How fast they drift, metres a second.
+    pub fast: f32 = 5.0
+    /// How much of the sun a cloud keeps away: 0 nothing, 1 all of it.
+    pub dark: f32 = 0.65
+    /// Where they go. Without any it is the wind's way.
+    pub way: Vec3 = Vec3 {}
+}
+
+/// Rounds of the pattern: it repeats after so many clouds, so that its numbers stay small however long a game runs.
+const DRIFT_ROUND: f64 = 256.0
+/// Below this height of the sun shadows would run away to the side.
+pub const DRIFT_LOWEST: f32 = 0.12
+
+/// What the painter needs, or nothing if there are none: how far the pattern has moved (two numbers), how many clouds go on a metre, how
+/// dark, and how thick a cloud has to be to throw shade. `eye`: where the camera is, `to_sun` one metre long.
+pub fn CloudShade.drift(c: CloudShade, wind: Vec3, eye: Vec3, to_sun: Vec3, time: f32) -> Option<[f32; 5]> {
+    if !(c.much > 0.0 && c.dark > 0.0 && c.much.is_finite() && c.dark.is_finite() && c.large.is_finite() && c.fast.is_finite() && c.way.is_finite() && wind.is_finite() && eye.is_finite() && to_sun.is_finite() && time.is_finite()) { return .None }
+    let way = c.way.level().unit_or(wind.level().unit_or(RIGHT))
+    let large = c.large.clamp(2.0, 10000.0).to_f64()
+    let gone = c.fast.clamp(-1000.0, 1000.0).to_f64() * time.to_f64()
+    // the shadow of what hangs in the air at a place falls along the sun's way
+    let low = to_sun.y.max(DRIFT_LOWEST).to_f64()
+    let (x, z) = (eye.x.to_f64() - to_sun.x.to_f64() / low * eye.y.to_f64(), eye.z.to_f64() - to_sun.z.to_f64() / low * eye.y.to_f64())
+    let (u, v) = ((x - way.x.to_f64() * gone) / large, (z - way.z.to_f64() * gone) / large)
+    .Some([(u - (u / DRIFT_ROUND).floor() * DRIFT_ROUND).to_f32(), (v - (v / DRIFT_ROUND).floor() * DRIFT_ROUND).to_f32(), (1.0 / large).to_f32(), c.dark.min(1.0), 0.71 - 0.46 * c.much.min(1.0)])
+}

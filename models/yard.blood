@@ -1,0 +1,45 @@
+/// Eight metres of a yard of concrete slabs, 2 m each, with grass and earth in the joints. Its top is at y 0.
+namespace models
+
+@derive(Copy)
+pub struct Yard {}
+priv fn yard_joint(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x, 0.0, p.z)
+    let w = 0.020 * noise(q, 2.0, 131u32) * carve.ramp(0.0, 0.4, rim(p))
+    // joints lie a metre from the rim, so two tiles make a whole slab together
+    carve.low(every(p.x - 1.0 + w, 2.0), every(p.z - 1.0 + w, 2.0))
+}
+impl carve.Shape for Yard {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-4.1, -0.4, -4.1), carve.at3(4.1, 0.1, 4.1)) }
+    fn grain(f: Self) -> f32 { 0.05 }
+    fn body(f: Self, p: carve.V3) -> f32 { slab_body(p) }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.y > -0.03 { 1.0 } else { 0.05 } }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let q = carve.at3(p.x, 0.0, p.z)
+        let edge = carve.ramp(0.0, 0.35, rim(p))
+        let j = carve.ramp(0.032, 0.014, yard_joint(p))
+        let line = carve.Noise { seed: 132 }.perlin3(p.x * 0.6, 0.0, p.z * 0.6).value.abs()
+        let crack = carve.ramp(0.008, 0.0, line + 0.05 * carve.ramp(0.16, 0.04, noise(q, 1.1, 141u32))) * edge
+        let pit = carve.ramp(0.24, 0.08, carve.cells(q.mul(6.0), 133u32)) * carve.ramp(0.05, 0.3, noise(q, 0.9, 134u32)) * edge
+        let tip = 0.010 * (((p.x / 2.0).round() * 7.3 + (p.z / 2.0).round() * 3.1).sin()) * carve.ramp(0.0, 0.9, 1.0 - carve.low(1.0, every(p.x, 2.0))) * edge
+        f.body(p) + 0.030 * j + 0.016 * crack + 0.012 * pit + 0.3 * tip + 0.0020 * noise(q, 30.0, 135u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        let q = carve.at3(p.x, 0.0, p.z)
+        let edge = carve.ramp(0.0, 0.5, rim(p))
+        let (big, mid) = (noise(q, 0.55, 136u32) * edge, noise(q, 4.0, 137u32))
+        let slab = ((p.x / 2.0).round() * 5.1 + (p.z / 2.0).round() * 8.7).sin() * carve.ramp(0.9, 1.1, rim(p))
+        let speck = carve.Noise { seed: 138 }.perlin3(p.x * 60.0, 0.0, p.z * 60.0).value
+        let c = carve.blend(carve.V3.srgb(120u8, 113u8, 101u8), carve.V3.srgb(166u8, 158u8, 142u8), carve.held(0.5 + 0.9 * big + 0.25 * mid + 0.16 * slab + 0.25 * speck, 0.0, 1.0))
+        c = carve.blend(c, carve.V3.srgb(58u8, 50u8, 42u8), 0.55 * carve.ramp(0.12, 0.34, noise(q, 1.1, 139u32)) * edge)
+        let near = yard_joint(p) + 0.05 * mid
+        let green = carve.ramp(0.085, 0.02, near) * carve.ramp(-0.12, 0.12, noise(q, 1.6, 140u32))
+        let earth = carve.ramp(0.045, 0.018, near)
+        c = carve.blend(c, carve.V3.srgb(72u8, 58u8, 40u8), 0.85 * earth)
+        c = carve.blend(c, carve.blend(carve.V3.srgb(74u8, 84u8, 40u8), carve.V3.srgb(112u8, 112u8, 58u8), 0.5 + speck), 0.8 * green)
+        let line = carve.Noise { seed: 132 }.perlin3(p.x * 0.6, 0.0, p.z * 0.6).value.abs()
+        c = carve.blend(c, carve.V3.srgb(56u8, 47u8, 37u8), 0.8 * carve.ramp(0.012, 0.002, line + 0.05 * carve.ramp(0.16, 0.04, noise(q, 1.1, 141u32)) + 0.010 * speck) * edge)
+        carve.Paint { color: c, rough: 0.9 }
+    }
+}

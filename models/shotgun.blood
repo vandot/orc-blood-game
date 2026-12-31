@@ -1,0 +1,49 @@
+/// The Boar, a pump gun with walnut furniture: its grip at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Shotgun {}
+
+priv fn boar_steel(p: carve.V3) -> f32 {
+    let d = bx(p, 0.0, 0.046, -0.075, 0.0205, 0.031, 0.115, 0.009)
+    d = carve.high(d, -bx(p, 0.021, 0.056, -0.080, 0.006, 0.011, 0.038, 0.003))
+    d = carve.low(d, bx(p, 0.013, 0.055, -0.080, 0.003, 0.010, 0.036, 0.001))
+    d = carve.low(d, rod(p, 0.0, 0.062, -0.64, -0.15, 0.0130))
+    d = carve.low(d, rod(p, 0.0, 0.062, -0.645, -0.615, 0.0150))
+    d = carve.high(d, -rod(p, 0.0, 0.062, -0.70, -0.58, 0.0098))
+    d = carve.low(d, rod(p, 0.0, 0.030, -0.555, -0.15, 0.0128))
+    d = carve.low(d, rod(p, 0.0, 0.030, -0.575, -0.545, 0.0148))
+    d = carve.low(d, bx(p, 0.0, 0.046, -0.520, 0.0165, 0.026, 0.008, 0.004))
+    // a rib with vents, and a brass bead at its end
+    d = carve.low(d, carve.high(bx(p, 0.0, 0.080, -0.395, 0.0050, 0.007, 0.245, 0.001), -bx(carve.at3(p.x, p.y, every(p.z, 0.05)), 0.0, 0.0775, 0.0, 0.01, 0.0035, 0.018, 0.002)))
+    d = carve.low(d, carve.sdf_sphere(p.sub(carve.at3(0.0, 0.091, -0.630)), 0.0046))
+    d = carve.low(d, carve.high(carve.sdf_onion(bx(p, 0.0, 0.002, -0.042, 0.02, 0.021, 0.032, 0.012), 0.0024), p.x.abs() - 0.006))
+    carve.low(d, pill(p, (0.0, 0.018, -0.036), (0.0, -0.008, -0.043), 0.0034))
+}
+priv fn boar_wood(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x, p.y - 0.030, p.z + 0.345)
+    let groove = 0.0022 * carve.ramp(0.0045, 0.002, every(q.z, 0.0135)) * carve.ramp(0.085, 0.075, q.z.abs())
+    let pump = carve.high(carve.sdf_cylinder(q, carve.at3(0.0, 0.0, -0.092), carve.at3(0.0, 0.0, 0.092), 0.0265) - 0.002 + groove, q.y - 0.020)
+    // the neck runs down into the butt
+    let neck = carve.sdf_capsule(p, carve.at3(0.0, 0.030, 0.030), carve.at3(0.0, -0.012, 0.100), 0.0205)
+    let t = tipped(p, -0.012, 0.215, 0.22)
+    let wide = 0.050 + 0.10 * t.z
+    let butt = carve.sdf_round_box(carve.at3(t.x, t.y * 0.055 / wide.max(0.03), t.z), carve.at3(0.0195, 0.055, 0.125), 0.016) * 0.7
+    carve.low(pump, carve.sdf_smin_cubic(neck, butt, 0.030))
+}
+priv fn boar_pad(p: carve.V3) -> f32 {
+    let t = tipped(p, -0.012, 0.215, 0.22)
+    carve.sdf_round_box(t.sub(carve.at3(0.0, 0.0, 0.128)), carve.at3(0.0205, 0.063, 0.009), 0.006)
+}
+impl carve.Shape for Shotgun {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.05, -0.16, -0.67), carve.at3(0.05, 0.12, 0.40)) }
+    fn grain(f: Self) -> f32 { 0.0018 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(boar_steel(p), carve.low(boar_wood(p), boar_pad(p))) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let (s, w, r) = (boar_steel(at.p), boar_wood(at.p), boar_pad(at.p))
+        if r < s && r < w { polymer(at, carve.V3.srgb(46u8, 34u8, 30u8)) }
+        else if w < s { walnut(at) }
+        else if at.p.y > 0.087 && at.p.z < -0.62 { carve.Paint { color: carve.V3.srgb(205u8, 158u8, 72u8), rough: 0.35, metal: 1.0 } }
+        else { dark_steel(at) }
+    }
+}

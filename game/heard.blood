@@ -1,0 +1,140 @@
+/// What is heard. The rules leave in `Noises` what happened in this step, and nothing here changes a play.
+namespace game
+
+const S_PISTOL: u32 = 0
+const S_SMG: u32 = 1
+const S_SHOTGUN: u32 = 2
+const S_RIFLE: u32 = 3
+const S_LMG: u32 = 4
+const S_LAUNCHER: u32 = 5
+const S_ENEMY: u32 = 6
+const S_ENEMY_BIG: u32 = 7
+const S_CANNON: u32 = 8
+const S_BOOM: u32 = 9
+const S_OUT: u32 = 10
+const S_IN: u32 = 11
+const S_DRY: u32 = 12
+const S_TAKE: u32 = 13
+const S_TICK: u32 = 14
+const S_OUCH: u32 = 15
+const S_CLANG: u32 = 16
+const S_WHIZZ: u32 = 17
+const S_GATE: u32 = 18
+const S_MOTOR: u32 = 19
+const S_WAR: u32 = 20
+const S_DRUM: u32 = 21
+const S_SNARE: u32 = 22
+const S_WARN: u32 = 23
+const S_THUD: u32 = 24
+const S_BASS: u32 = 25
+const S_BURN: u32 = 26
+
+/// What happened in a step.
+struct Noises {
+    shot: Option<u32> = .None
+    enemy: Option<(kit.Vec3, u32)> = .None
+    boom: Option<kit.Vec3> = .None
+    cannon: Option<kit.Vec3> = .None
+    struck: Option<kit.Vec3> = .None
+    fell: Option<kit.Vec3> = .None
+    clang: Option<kit.Vec3> = .None
+    dry: bool = false
+    unloaded: bool = false
+    loaded: bool = false
+    swapped: bool = false
+    took: bool = false
+    ouch: bool = false
+    whizz: bool = false
+    gate: bool = false
+    warns: bool = false
+    stepped: bool = false
+    lost: bool = false
+    won: bool = false
+}
+
+/// A shot: the crack, the push of air behind it, its low body, and a room that answers.
+fn bang(seconds: f32, crack: f32, body: f32, long: f32, low: f32) -> kit.Recipe {
+    kit.once(seconds)
+        .air(kit.Air { hz: crack, to: crack * 0.35, down: 0.030, through: .High, loud: 0.7 })
+        .air(kit.Air { hz: body, to: body * 0.30, down: long, narrow: 0.7, loud: 1.3 })
+        // what a small speaker has of the body: rough air between 300 and 900 Hz
+        .air(kit.Air { hz: 950.0, to: 330.0, down: long * 1.5, narrow: 0.7, loud: 1.3 })
+        .slide(kit.Slide { hz: low * 3.4, to: low * 1.5, within: 0.04, down: long * 0.7, rich: 0.5, loud: 0.30 })
+        .air(kit.Air { at: 0.03, up: 0.03, hz: 800.0, to: 300.0, down: long * 2.8, loud: 0.22 })
+        .room(0.30)
+}
+fn sounds(move a: kit.About) -> kit.About {
+    let one = a
+        .recipe("pistol", bang(0.6, 3800.0, 2600.0, 0.075, 120.0))
+        .recipe("smg", bang(0.45, 4600.0, 3000.0, 0.050, 150.0).loud(0.85))
+        .recipe("shotgun", bang(0.95, 2600.0, 1700.0, 0.150, 70.0).strike(kit.Strike { of: .Metal, at: 0.36, hz: 900.0, ring: 0.04, loud: 0.12 }).strike(kit.Strike { of: .Metal, at: 0.50, hz: 1250.0, ring: 0.04, loud: 0.12 }).loud(1.2))
+        .recipe("rifle", bang(0.7, 4200.0, 2300.0, 0.090, 95.0))
+        .recipe("lmg", bang(0.6, 3000.0, 1900.0, 0.080, 80.0))
+        .recipe("launcher", kit.once(1.1).air(kit.Air { up: 0.01, hz: 900.0, to: 3000.0, down: 0.5, narrow: 0.8, loud: 0.8 }).air(kit.Air { hz: 700.0, to: 350.0, down: 0.3, loud: 1.0 }).slide(kit.Slide { hz: 260.0, to: 110.0, within: 0.12, down: 0.2, rich: 0.5, loud: 0.3 }).room(0.3))
+        .recipe("enemy", bang(0.5, 3000.0, 1500.0, 0.070, 130.0).loud(0.8).seed(5))
+        .recipe("enemybig", bang(0.5, 2200.0, 1100.0, 0.080, 90.0).loud(0.8).seed(6))
+        .recipe("cannon", bang(1.8, 1800.0, 1200.0, 0.300, 42.0).loud(1.4).room(0.5))
+        .recipe("boom", kit.once(2.2).air(kit.Air { hz: 1300.0, to: 260.0, down: 0.50, loud: 1.4 }).air(kit.Air { hz: 420.0, to: 200.0, down: 0.8, loud: 0.8 }).slide(kit.Slide { hz: 150.0, to: 55.0, within: 0.15, down: 0.45, rich: 0.5, loud: 0.32 }).grains(kit.Grains { many: 160, at: 0.12, over: 1.2, hz: 500.0, to: 2600.0, long: 0.018, noise: 0.8, thin: 0.9, loud: 0.22 }).room(0.45).loud(1.4))
+    one
+        .recipe("magout", kit.once(0.35).strike(kit.Strike { of: .Metal, hz: 1400.0, ring: 0.03, loud: 0.5 }).air(kit.Air { at: 0.03, hz: 2600.0, to: 1300.0, down: 0.09, loud: 0.35 }).strike(kit.Strike { of: .Wood, at: 0.11, hz: 420.0, ring: 0.05, loud: 0.4 }).loud(0.6))
+        .recipe("magin", kit.once(0.4).strike(kit.Strike { of: .Wood, hz: 520.0, ring: 0.04, loud: 0.6 }).strike(kit.Strike { of: .Metal, at: 0.13, hz: 1700.0, ring: 0.03, bright: 0.8, loud: 0.45 }).strike(kit.Strike { of: .Metal, at: 0.20, hz: 1150.0, ring: 0.05, loud: 0.5 }).loud(0.7))
+        .recipe("dry", kit.once(0.12).strike(kit.Strike { of: .Metal, hz: 1500.0, ring: 0.02, bright: 0.5 }).strike(kit.Strike { of: .Wood, hz: 700.0, ring: 0.02 }).loud(0.5))
+        .recipe("take", kit.once(0.5).slide(kit.Slide { hz: 440.0, down: 0.14, rich: 0.3 }).slide(kit.Slide { at: 0.08, hz: 660.0, down: 0.28, rich: 0.3 }).strike(kit.Strike { of: .Metal, hz: 1300.0, ring: 0.05, loud: 0.3 }).loud(0.6))
+        .recipe("tick", kit.once(0.08).slide(kit.Slide { hz: 1900.0, to: 1300.0, within: 0.03, down: 0.035, rich: 0.2 }).loud(0.45))
+        .recipe("ouch", kit.once(0.35).air(kit.Air { hz: 900.0, to: 350.0, down: 0.09, loud: 1.0 }).slide(kit.Slide { hz: 300.0, to: 170.0, within: 0.06, down: 0.12, rich: 0.5, loud: 0.35 }).loud(0.8))
+        .recipe("clang", kit.once(0.5).strike(kit.Strike { of: .Metal, hz: 640.0, ring: 0.22, bright: 0.9 }).air(kit.Air { hz: 5200.0, to: 2400.0, down: 0.05, loud: 0.3 }).loud(0.6))
+        .recipe("whizz", kit.once(0.25).air(kit.Air { up: 0.03, hz: 2600.0, to: 900.0, down: 0.10, narrow: 3.0 }).loud(0.5))
+        .recipe("gate", kit.once(2.0).air(kit.Air { up: 0.15, hz: 500.0, to: 260.0, down: 1.3, narrow: 1.5, loud: 0.5 }).grains(kit.Grains { many: 46, over: 1.7, hz: 300.0, to: 900.0, long: 0.03, noise: 0.3, loud: 0.5 }).strike(kit.Strike { of: .Metal, hz: 170.0, ring: 0.4, loud: 0.6 }).strike(kit.Strike { of: .Metal, at: 1.78, hz: 120.0, ring: 0.5, loud: 0.7 }))
+        .recipe("motor", kit.loop_of(2.0).hum(kit.Hum { hz: 92.0, rich: 0.9, loud: 0.30 }).hum(kit.Hum { hz: 184.0, rich: 0.8, loud: 0.24 }).rush(kit.Rush { hz: 460.0, loud: 0.8, beat: 23.0, deep: 0.8 }).grains(kit.Grains { many: 26, hz: 700.0, to: 1500.0, long: 0.02, noise: 0.4, loud: 0.14 }))
+        // wind and a battle beyond the hills
+        .recipe("war", kit.loop_of(9.0).rush(kit.Rush { hz: 380.0, loud: 0.4, wave: 0.4, far: 0.5 }).air(kit.Air { at: 1.3, up: 0.05, hz: 150.0, to: 60.0, down: 1.0, through: .Low, loud: 0.7 }).air(kit.Air { at: 4.9, up: 0.06, hz: 130.0, to: 55.0, down: 1.3, through: .Low, loud: 0.6 }).air(kit.Air { at: 5.5, up: 0.05, hz: 160.0, to: 60.0, down: 0.9, through: .Low, loud: 0.5 }).rate(.Half))
+        .recipe("drum", kit.once(0.5).slide(kit.Slide { hz: 230.0, to: 105.0, within: 0.05, down: 0.18, rich: 0.35, loud: 0.6 }).air(kit.Air { hz: 900.0, to: 300.0, down: 0.05, loud: 0.8 }).room(0.2))
+        .recipe("snare", kit.once(0.25).air(kit.Air { hz: 2400.0, to: 1600.0, down: 0.06, loud: 0.6 }).strike(kit.Strike { of: .Wood, hz: 210.0, ring: 0.05, loud: 0.5 }).room(0.2).loud(0.7))
+        .recipe("warn", kit.once(0.7).slide(kit.Slide { hz: 620.0, down: 0.16, rich: 0.6 }).slide(kit.Slide { at: 0.22, hz: 620.0, down: 0.16, rich: 0.6 }).slide(kit.Slide { at: 0.44, hz: 780.0, down: 0.2, rich: 0.6 }).loud(0.6))
+        .recipe("thud", kit.once(0.4).air(kit.Air { hz: 420.0, to: 120.0, down: 0.10, through: .Low }).strike(kit.Strike { of: .Metal, at: 0.05, hz: 480.0, ring: 0.05, loud: 0.2 }).loud(0.8))
+        .recipe("bass", kit.once(0.5).slide(kit.Slide { hz: 110.0, down: 0.24, rich: 1.0 }).loud(0.8))
+        .recipe("burning", kit.loop_of(4.0).rush(kit.Rush { hz: 500.0, loud: 0.5, wave: 3.0, far: 0.4 }).grains(kit.Grains { many: 110, hz: 900.0, to: 3800.0, long: 0.008, noise: 0.7, loud: 0.4 }))
+        .channel("drum", .Music).channel("snare", .Music).channel("bass", .Music).channel("war", .Ambient)
+}
+
+fn heard(mut g: Play, mut s: kit.Sound) {
+    let n = g.noise
+    s.hold(.Own(S_WAR), kit.How { loud: 0.30 })
+    for k in 0..g.ground.smoke.len() { if g.ground.smoke[k].far_from(g.hero.at) < 26.0 { s.hold(.Own(S_BURN), kit.How { loud: 0.35, at: .Some(g.ground.smoke[k]), reach: 14.0, who: .Some(k.to_u32()) }) } }
+    if g.place == 3 {
+        if g.tank.fell == 0 { s.hold(.Own(S_MOTOR), kit.How { loud: 0.65, pitch: 0.85 + 0.22 * g.tank.speed.abs(), at: .Some(g.tank.at), reach: 48.0 }) }
+        else { s.hold(.Own(S_BURN), kit.How { loud: 0.7, at: .Some(g.tank.at), reach: 30.0, who: .Some(9) }) }
+    }
+    if n.shot is .Some(k) { s.play(.Own(k), kit.How { loud: 0.62, pitch: 0.97 + 0.02 * (g.clock % 4).to_f32() }) }
+    if n.enemy is .Some((at, kind)) { s.play(.Own(if kind == 2 { S_ENEMY_BIG } else { S_ENEMY }), kit.How { loud: 0.62, pitch: if kind == 1 { 1.2 } else { 1.0 }, at: .Some(at), reach: 45.0 }) }
+    if n.cannon is .Some(at) { s.play(.Own(S_CANNON), kit.How { loud: 0.9, at: .Some(at), reach: 90.0 }) }
+    if n.boom is .Some(at) { s.play(.Own(S_BOOM), kit.How { loud: 0.95, at: .Some(at), reach: 60.0 }) }
+    if n.struck is .Some(_) { s.play(.Own(S_TICK), kit.How { loud: 0.45 }) }
+    if n.fell is .Some(at) { s.play(.Own(S_THUD), kit.How { loud: 0.8, at: .Some(at), reach: 30.0, late: 0.1 }) }
+    if n.clang is .Some(at) { s.play(.Own(S_CLANG), kit.How { loud: 0.5, at: .Some(at), reach: 50.0 }) }
+    if n.dry { s.play(.Own(S_DRY), kit.How { loud: 0.7 }) }
+    if n.unloaded { s.play(.Own(S_OUT), kit.How { loud: 0.7 }) }
+    if n.loaded { s.play(.Own(S_IN), kit.How { loud: 0.8 }) }
+    if n.swapped { s.play(.Own(S_OUT), kit.How { loud: 0.45, pitch: 1.25 }) }
+    if n.took { s.play(.Own(S_TAKE), kit.How { loud: 0.7 }) }
+    if n.ouch { s.play(.Own(S_OUCH), kit.How { loud: 0.7 }) }
+    if n.whizz { s.play(.Own(S_WHIZZ), kit.How { loud: 0.4 }) }
+    if n.gate { s.play(.Own(S_GATE), kit.How { loud: 0.8 }) }
+    if n.warns { s.play(.Own(S_WARN), kit.How { loud: 0.7 }) }
+    if n.stepped { s.play(.Step, kit.How { loud: 0.32, pitch: 0.95 + 0.05 * (g.clock % 3).to_f32() }) }
+    if n.lost { s.play(.Lose, kit.How { loud: 0.7 }) }
+    if n.won { s.play(.Win, kit.How { loud: 0.8 }) }
+
+    // drums and a low string, fuller while somebody fires
+    if g.beat.step() is .Some(t) {
+        if g.state != .Lost && g.state != .Won {
+            let hot = g.state == .Playing && (g.target != NOBODY || !g.air.is_empty())
+            let how = kit.How { late: t.late, loud: if hot { 0.34 } else { 0.20 } }
+            let eighth = t.beat * 4 + t.part
+            if t.part == 0 && (t.beat == 0 || t.beat == 2) || eighth == 7 { s.note(.Own(S_DRUM), how) }
+            if hot && (eighth == 4 || eighth == 12 || eighth == 15) { s.note(.Own(S_SNARE), kit.How { loud: 0.20, ..how }) }
+            let tune: [f32; 4] = [0.0, 0.0, 3.0, -2.0]
+            if t.part % 2 == 0 && (hot || t.beat % 2 == 0) { s.note(.Own(S_BASS), kit.How { loud: if hot { 0.26 } else { 0.15 }, pitch: kit.semitones(tune[t.bar % 4] + (if eighth == 14 { 12.0f32 } else { 0.0 })), ..how }) }
+        }
+    }
+}

@@ -1,0 +1,119 @@
+/// The game's own skies (`.sky(..)` in `about`, `p.painted`). A picture lies on the card in one piece; the colours round its horizon go into the
+/// frame, where the haze finds them. A game without one gets no shader, no pipeline and no command for it.
+namespace plain
+
+priv const SKY_LAYOUT: u32 = 230
+priv const PAINTED_SKY_SHADER: u32 = 231
+priv const PAINTED_AROUND_SHADER: u32 = 232
+const PAINTED_SKY: u32 = 233
+const PAINTED_AROUND: u32 = 234
+/// One for each of the game's skies.
+priv const SKY_GROUPS: u32 = 235
+priv const MOST_SKIES: u64 = 4
+/// Colours round the horizon, as in air.wgsl.
+priv const AIRS: u64 = 16
+
+/// One on the card: whether it goes from the horizon up (4 to 1) or shows all round (2 to 1), and its colours round the horizon.
+struct SkyPicture { half: bool, airs: Vec<kit.Vec3> }
+struct Skies {
+    files: Vec<str> = []
+    pictures: Vec<Option<SkyPicture>> = []
+    tickets: Vec<(u64, u64)> = []
+}
+/// No side larger. A picture of 4096 by 1024 takes 22 MB on the card.
+fn sky_side(level: u32) -> u32 { match level { 0 => 1024, 1 => 2048, _ => 4096 } }
+
+/// The game's files, once, before the first picture.
+fn Painter.skies_are(mut p: Painter, files: [str]) {
+    if files.is_empty() { return }
+    if files.len() > MOST_SKIES { p.says("`about` names ${files.len()} pictures with `.sky(..)`, and a game can have $MOST_SKIES.") }
+    p.skies.files = [f.clone() for f in files[0..std.num.min(files.len(), MOST_SKIES)]]
+    p.skies.pictures = [Option<SkyPicture>.None for _ in p.skies.files]
+    p.out.layout(SKY_LAYOUT, [.Texture, .Sampler])
+    let heavens = HEAVENS_WGSL.replace("// painted sky here", "light = painted_over(light, way, with_stars);")
+    p.out.shader(PAINTED_SKY_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL${PAINTED_SKY_WGSL.replace("GROUP", "2")}$heavens$SKY_WGSL")
+    p.out.shader(PAINTED_AROUND_SHADER, "$FRAME_WGSL${sun.WGSL}$AIR_WGSL${PAINTED_SKY_WGSL.replace("GROUP", "3")}$heavens$AROUND_WGSL")
+    p.out.pipeline(PAINTED_SKY, render.Pipeline { shader: PAINTED_SKY_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), SKY_LAYOUT], targets: [.Rgba16Float], depth: .Some(.Equal), depth_write: false, cull: 0 })
+    p.out.pipeline(PAINTED_AROUND, render.Pipeline { shader: PAINTED_AROUND_SHADER, layouts: [FRAME_LAYOUT, p.light.layout(), REFLECT_LAYOUT, SKY_LAYOUT], targets: [.Rgba16Float], cull: 0 })
+}
+/// Its file has come, or won't. `asker`: its number among all files.
+fn Painter.sky_came(mut p: Painter, k: u64, ok: bool, bytes: [u8], asker: u64) {
+    if k >= p.skies.files.len() { return }
+    let name = p.skies.files[k].clone()
+    if !ok { p.says("The picture assets/$name, named with `.sky(..)` in `about`, didn't come. Put the file there, or take it out.") ; return }
+    let ticket = p.tickets.len()
+    p.tickets.push([])
+    p.asked.push(asker)
+    p.skies.tickets.push((ticket, k))
+    p.jobs.push(texture.job(ticket.to_u32(), bytes, .Color, sky_side(p.level)))
+}
+/// Whether this decoded picture is one of them; then it is dealt with.
+fn Painter.sky_picture(mut p: Painter, head: texture.Info, result: [u8], whole: bool) -> bool {
+    let mine: Option<u64> = .None
+    for (ticket, k) in p.skies.tickets { if ticket == head.ticket.to_u64() { mine = .Some(k) } }
+    let .Some(k) = mine else { return false }
+    let name = p.skies.files[k].clone()
+    if !whole { p.says("The picture assets/$name, named with `.sky(..)`, can't be used. It has to be a PNG or a JPEG of at most 8192 by 8192.") ; return true }
+    // halving an odd height loses a row
+    let half = head.height > 0 && head.width / 4 == head.height
+    if !half && (head.height == 0 || head.width / 2 != head.height) {
+        p.says("The picture assets/$name, named with `.sky(..)`, is ${head.width} by ${head.height} pixels. It has to go once round: four times as wide as it is high, from the horizon at its lower edge to straight up, or twice as wide, with the horizon in its middle.")
+        return true
+    }
+    let id = p.next
+    p.next += 1
+    p.out.texture(id, head.width, head.height, 1, head.levels.len().to_u32(), .Rgba8Srgb, render.SAMPLED)
+    for i in 0..head.levels.len() {
+        let l = head.levels[i]
+        p.out.write_texture(id, i.to_u32(), 0, l.width, l.height, l.width * 4, result[l.offset..l.offset + l.width.to_u64() * l.height.to_u64() * 4])
+    }
+    p.out.group(SKY_GROUPS + k.to_u32(), SKY_LAYOUT, [(.Texture, id), (.Sampler, REPEAT)])
+    p.skies.pictures[k] = .Some(SkyPicture { half, airs: airs_of(head, result, half) })
+    true
+}
+/// The colours just above the horizon as light, sixteen round it, out of one of the picture's smaller sizes.
+fn airs_of(head: texture.Info, result: [u8], half: bool) -> Vec<kit.Vec3> {
+    let l = head.levels[0]
+    for n in head.levels { if n.width >= 64 && n.height >= 8 { l = n } }
+    let row = if half { l.height - 1 } else { std.num.max(l.height / 2, 1) - 1 }
+    let out: Vec<kit.Vec3> = []
+    for k in 0..AIRS {
+        let (from, to) = (k * l.width.to_u64() / AIRS, std.num.max((k + 1) * l.width.to_u64() / AIRS, k * l.width.to_u64() / AIRS + 1))
+        let sum = kit.Vec3 {}
+        for x in from..to {
+            let at = l.offset + (row.to_u64() * l.width.to_u64() + std.num.min(x, l.width.to_u64() - 1)) * 4
+            sum = sum.plus(kit.Color { r: result[at], g: result[at + 1], b: result[at + 2] }.light())
+        }
+        out.push(sum.times(1.0 / (to - from).to_f32()))
+    }
+    out
+}
+/// The group of the sky that this picture shows. None: it shows the engine's own.
+fn Painter.painted_group(mut p: Painter, picture: kit.Picture) -> Option<u32> {
+    if p.skies.files.is_empty() { return .None }
+    let s = picture.painted
+    if !(s.mix.is_finite() && s.bright.is_finite() && s.yaw.is_finite()) { p.says("The picture's `painted` has a mix, brightness or yaw that is infinite or none at all (NaN). Something was divided by 0.") ; return .None }
+    if s.map.to_u64() >= p.skies.files.len() { p.says("The picture's `painted` asks for sky ${s.map}, and `about` names ${p.skies.files.len()} with `.sky(..)`. The first is 0.") ; return .None }
+    if s.mix <= 0.0 || p.skies.pictures[s.map.to_u64()].is_none() { return .None }
+    .Some(SKY_GROUPS + s.map)
+}
+/// For the frame: how much of it, how turned, how bright, how much of its height a radian takes; then the colours of its air.
+fn Painter.painted_floats(p: Painter, picture: kit.Picture, group: Option<u32>) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled((AIRS + 1) * 4, 0.0f32)
+    let .Some(g) = group else { return out }
+    let .Some(sky) = p.skies.pictures[(g - SKY_GROUPS).to_u64()] else { return out }
+    let s = picture.painted
+    let bright = s.bright.clamp(0.0, 1000.0)
+    let round = s.yaw / std.f32.TAU
+    out[0] = s.mix.min(1.0)
+    out[1] = round - round.floor()
+    out[2] = bright
+    out[3] = if sky.half { 2.0 / std.f32.PI } else { 1.0 / std.f32.PI }
+    for k in 0..AIRS { let c = sky.airs[k].times(bright) ; out[k * 4 + 4] = c.x ; out[k * 4 + 5] = c.y ; out[k * 4 + 6] = c.z }
+    out
+}
+/// The sky, where nothing else is, in a pass that has begun.
+fn Painter.paint_sky(mut p: Painter, group: Option<u32>) {
+    if group is .Some(g) { p.out.use_pipeline(PAINTED_SKY) ; p.out.use_group(2, g) } else { p.out.use_pipeline(PIPELINES + SKY) }
+    p.out.draw(3, 1, 0, 0)
+}

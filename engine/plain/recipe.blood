@@ -1,0 +1,235 @@
+/// The game's own recipes (kit/recipe.blood) as samples. The parts lie in synth.blood; here they are laid over each other, brought
+/// round without a seam, and made equally loud.
+///
+/// The way of making deep sounds with fewer numbers, turning a point round a circle in place of a sine for each number, and
+/// loudness measured where it is loudest come from the sounds of Mighty Creation by OrcDev (MIT).
+namespace plain
+
+/// As loud as the ear takes every finished sound to be, at `.loud(1.0)`.
+priv const EVEN: f32 = 0.2
+
+/// Its samples, 48,000 a second divided by `r.divisor()`, one channel.
+pub fn cook(r: kit.Recipe) -> Vec<f32> {
+    // With fewer numbers a second everything is made faster and higher by as much, and comes out as it should be.
+    let slow = r.divisor().to_f32()
+    let seconds = sane(r.seconds, 0.02, 60.0, 1.0) / slow
+    // what rings on behind the end of a loop is laid over its beginning, at most once round
+    let out = silence(if r.loops { seconds * 2.0 } else { seconds })
+    let seed = (r.dice ^ (r.dice >> 32)) & 0xFFFFFFFF
+    for k in 0..r.layers.len() { lay(mut out, r.layers[k], seed * 64 + k * 7919, seconds, slow, r.loops) }
+    if r.loops {
+        let n = samples(seconds)
+        for i in n..out.len() { out[i - n] += out[i] }
+        out.truncate(n)
+        even(mut out, r.loudness, true, slow)
+        return out
+    }
+    echo(mut out, 0.2 + 0.6 * sane(r.hall, 0.0, 1.0, 0.0), sane(r.hall, 0.0, 1.0, 0.0) * 0.6, slow)
+    let f = Filter {}
+    let n = out.len()
+    let (rise, fall) = (std.num.min(n, samples(0.001 / slow)), std.num.min(n, samples(0.012 / slow)))
+    for i in 0..n {
+        let (_, _, x) = f.run(out[i], 24.0 * slow, 0.7)
+        out[i] = x * (i.to_f32() / rise.to_f32()).min(1.0) * ((n - 1 - i).to_f32() / fall.to_f32()).min(1.0)
+    }
+    even(mut out, r.loudness, false, slow)
+    out
+}
+
+/// A pitch in `out`, where nothing may be above what its numbers can hold. The next one tells whether there is one at all.
+priv fn high(hz: f32, slow: f32) -> f32 { sane(hz, 10.0, 18000.0 / slow, 440.0) * slow }
+priv fn time(seconds: f32, slow: f32) -> f32 { sane(seconds, 0.0, 60.0, 0.0) / slow }
+priv fn share(loud: f32) -> f32 { sane(loud, 0.0, 4.0, 0.0) }
+priv fn glide(to: f32, hz: f32) -> f32 { if to > 0.0 { to } else { hz } }
+
+priv fn lay(mut out: Vec<f32>, l: kit.Layer, seed: u64, seconds: f32, slow: f32, loops: bool) {
+    match l {
+        .Slide(v) => voice(mut out, Voice {
+            at: time(v.at, slow), up: time(v.up, slow).max(0.0005), down: time(v.down, slow), from: high(v.hz, slow), to: high(glide(v.to, v.hz), slow)
+            slide: time(v.within, slow), rich: sane(v.rich, 0.0, 1.0, 0.0), loud: share(v.loud)
+        })
+        .Air(a) => air(mut out, seed, Air {
+            at: time(a.at, slow), up: time(a.up, slow).max(0.0002), down: time(a.down, slow), from: high(a.hz, slow), to: high(glide(a.to, a.hz), slow)
+            narrow: sane(a.narrow, 0.3, 40.0, 0.8), part: match a.through { .Low => .Low, .Band => .Band, .High => .High }, loud: share(a.loud)
+        })
+        .Strike(s) => struck(mut out, seed, s, slow)
+        .Grains(g) => grains(mut out, seed, g, seconds, slow)
+        .Hum(h) => hum(mut out, seed, h, seconds, slow, loops)
+        .Rush(a) => gust(mut out, seed, a, seconds, slow, loops)
+    }
+}
+
+/// One tone that is gone after `down`: a point that goes round a circle which gets smaller. Ten times as fast as a sine for each number.
+priv fn ding(mut out: Vec<f32>, begin: u64, hz: f32, start: f32, loud: f32, up: f32, down: f32) {
+    if hz >= RATE * 0.45 || loud <= 0.0 { return }
+    let shrink = (-6.9 / (down.max(0.001) * RATE)).exp()
+    let (turn, first) = (hz / RATE * std.f32.TAU, start * std.f32.TAU)
+    let (a, b, x, y) = (turn.sin() * shrink, turn.cos() * shrink, first.sin() * loud, first.cos() * loud)
+    let (opening, rising) = (0.0f32, 1.0 / (up * RATE).max(1.0))
+    for i in begin..std.num.min(out.len(), begin + samples(up + down)) {
+        out[i] += x * opening
+        opening = (opening + rising).min(1.0)
+        let next = x * b + y * a
+        y = y * b - x * a
+        x = next
+    }
+}
+priv fn struck(mut out: Vec<f32>, seed: u64, s: kit.Strike, slow: f32) {
+    let string: ([f32; 7], [f32; 7], [f32; 7]) = ([1.0, 2.0, 3.001, 4.003, 5.006, 6.01, 7.015], [1.0, 0.6, 0.42, 0.3, 0.22, 0.16, 0.12], [1.0, 1.25, 1.6, 2.0, 2.5, 3.0, 3.6])
+    let (tones, louds, sooner) = match s.of { .Wood => Matter.Wood.ring(), .Metal => Matter.Metal.ring(), .Stone => Matter.Stone.ring(), .Glass => Matter.Glass.ring(), .String => string }
+    let (r, begin, hard) = (std.rand.seeded(seed), samples(time(s.at, slow)), 0.25 + 0.75 * sane(s.bright, 0.0, 1.0, 0.5))
+    // what plays tunes stays in tune
+    let off = if s.of == .String || s.of == .Glass { 0.0f32 } else { 0.006f32 }
+    for k in 0..7u64 {
+        let (hz, start) = (high(s.hz, slow) * tones[k] * (1.0 + r.range_f32(-1.0, 1.0) * off), r.unit_f32() * 0.25)
+        ding(mut out, begin, hz, start, share(s.loud) * louds[k] * hard.pow(k.to_f32() * 0.7), time(s.up, slow), time(s.ring, slow) / sooner[k])
+    }
+}
+
+priv fn grains(mut out: Vec<f32>, seed: u64, g: kit.Grains, seconds: f32, slow: f32) {
+    let (r, at) = (std.rand.seeded(seed), time(g.at, slow))
+    let over = if g.over > 0.0 { time(g.over, slow) } else { (seconds - at).max(0.0) }
+    let (thin, noise, rise, long) = (1.0 + 2.0 * sane(g.thin, 0.0, 1.0, 0.0), sane(g.noise, 0.0, 1.0, 0.5), sane(g.rise, 0.1, 10.0, 1.0), time(g.long, slow).max(0.0003))
+    let (from, to) = (high(g.hz, slow), high(glide(g.to, g.hz), slow))
+    for _ in 0..std.num.min(g.many, 20000) {
+        let (when, where, size, small) = (r.unit_f32(), r.unit_f32(), r.unit_f32(), r.unit_f32())
+        // Few are loud and most are faint, as in everything that falls or bursts by itself. The later ones are fainter when they get rare.
+        let loud = share(g.loud) * (0.12 + 0.88 * size * size * size) * (1.0 - 0.7 * (thin - 1.0) * 0.5 * when)
+        let (hz, down) = (bend(from, to, where), long * (0.5 + small))
+        let begin = samples(at + when.pow(thin) * over)
+        let last = std.num.min(out.len(), begin + samples(down * 1.3))
+        if noise < 1.0 && begin < last {
+            let (turn, speed, climb) = (0.0f32, hz / RATE, rise.pow(1.0 / (down * RATE).max(1.0)))
+            let (level, shrink, opening, rising) = (loud * (1.0 - noise), (-5.0 / (down * RATE)).exp(), 0.0f32, 1.0 / (down * 0.12 * RATE).max(4.0))
+            for i in begin..last {
+                // near enough to a sine, and much faster
+                let k = turn * 2.0 - 1.0
+                out[i] += 4.0 * k * (1.0 - k.abs()) * level * opening
+                opening = (opening + rising).min(1.0)
+                level *= shrink
+                turn += speed
+                if turn >= 1.0 { turn -= 1.0 }
+                speed = (speed * climb).min(0.45)
+            }
+        }
+        if noise > 0.0 && begin < last {
+            let (f, level, shrink) = (Filter {}, loud * noise * 1.6, (-6.9 / (down * RATE)).exp())
+            for i in begin..last {
+                let (_, band, _) = f.run(r.range_f32(-1.0, 1.0), hz, 1.2)
+                out[i] += band * level
+                level *= shrink
+            }
+        }
+    }
+}
+
+priv fn hum(mut out: Vec<f32>, seed: u64, h: kit.Hum, seconds: f32, slow: f32, loops: bool) {
+    let (r, n, rich) = (std.rand.seeded(seed), samples(seconds), sane(h.rich, 0.0, 1.0, 0.5))
+    for k in 1..25u64 {
+        let wish = high(h.hz, slow) * k.to_f32()
+        // no tone may be cut off in the middle of a turn where the loop goes round
+        let hz = if loops { turns(wish, seconds) } else { wish }
+        let loud = share(h.loud) * 0.5 * if k == 1 { 1.0f32 } else { rich.pow(1.0 + 0.25 * k.to_f32()) / k.to_f32() * 1.4 }
+        let start = r.unit_f32() * std.f32.TAU
+        if loud < 0.0005 || hz > 15000.0 { break }
+        // in double numbers, or a long loop comes back a little beside where it began
+        let turn = hz.to_f64() / 48000.0 * std.f64.TAU
+        let (a, b, x, y) = (turn.sin(), turn.cos(), start.to_f64().sin() * loud.to_f64(), start.to_f64().cos() * loud.to_f64())
+        for i in 0..n {
+            out[i] += x.to_f32()
+            let next = x * b + y * a
+            y = y * b - x * a
+            x = next
+        }
+    }
+}
+
+priv fn gust(mut out: Vec<f32>, seed: u64, a: kit.Rush, seconds: f32, slow: f32, loops: bool) {
+    let over = if loops { (0.4 / slow).min(seconds * 0.5) } else { 0.0 }
+    let made = silence(seconds + over)
+    rush(mut made, seed, high(a.hz, slow), sane(a.narrow, 0.3, 40.0, 0.7), share(a.loud), seconds, sane(a.wave, 0.0, 20.0, 1.0) * slow, sane(a.far, 0.0, 1.0, 0.0))
+    if loops { close(mut made, seconds) }
+    let (beat, deep) = (sane(a.beat, 0.0, 2000.0, 0.0) * slow, sane(a.deep, 0.0, 1.0, 0.4))
+    let hz = if loops && beat > 0.0 { turns(beat, seconds) } else { beat }
+    for i in 0..made.len() {
+        let pulse = if beat > 0.0 { 1.0 - deep * (0.5 + 0.5 * ((i.to_f64() * hz.to_f64() / 48000.0) % 1.0 * std.f64.TAU).to_f32().sin()) } else { 1.0 }
+        out[i] += made[i] * pulse
+    }
+}
+
+/// Brings a sound to where the ear finds it as loud as all others: over its loudest 30 thousandths of a second, or over all of a loop.
+/// Deep tones count less and high ones a little more, about as the ear has it. Its loudest moment stays below `TOP`.
+priv fn even(mut out: Vec<f32>, loud: f32, loops: bool, slow: f32) {
+    let (deep, sharp, top, best, sum, seen) = (Filter {}, Filter {}, 0.0f32, 0.0f64, 0.0f64, 0u64)
+    let wide = std.num.max(1, std.num.min(out.len(), if loops { out.len() } else { samples(0.03 / slow) }))
+    for i in 0..out.len() {
+        let x = out[i]
+        top = top.max(x.abs())
+        let (_, _, a) = deep.run(x, 90.0 * slow, 0.5)
+        let (_, _, b) = sharp.run(x, 1500.0 * slow, 0.7)
+        let y = (a + 0.5 * b).to_f64()
+        sum += y * y
+        seen += 1
+        if seen == wide || i + 1 == out.len() { best = best.max(sum / wide.to_f64()) ; sum = 0.0 ; seen = 0 }
+    }
+    let heard = best.sqrt().to_f32()
+    if !(heard > 0.000001) || !top.is_finite() || !heard.is_finite() { return }
+    let k = (EVEN * sane(loud, 0.0, 2.0, 1.0) / heard).min(TOP / top)
+    for i in 0..out.len() { out[i] = out[i] * k }
+}
+
+priv fn heard_at(x: Vec<f32>, hz: f32, rate: f32) -> f32 {
+    let (a, b) = (0.0f64, 0.0f64)
+    for i in 0..x.len() { let t = (i.to_f64() * hz.to_f64() / rate.to_f64()) % 1.0 * std.f64.TAU ; a += x[i].to_f64() * t.sin() ; b += x[i].to_f64() * t.cos() }
+    ((a * a + b * b).sqrt() / x.len().to_f64() * 2.0).to_f32()
+}
+priv fn motor() -> kit.Recipe { kit.loop_of(1.0).hum(kit.Hum { hz: 110.3, rich: 0.8 }).rush(kit.Rush { hz: 700.0, loud: 0.3, beat: 110.0 }) }
+test "a recipe is as long as it says, within bounds, and ends softly" {
+    let all: Vec<kit.Recipe> = [
+        kit.once(0.3).strike(kit.Strike { of: .Stone, hz: 900.0 }).air(kit.Air { hz: 4000.0, to: 500.0 }).room(0.5)
+        kit.once(0.3).slide(kit.Slide { hz: 500.0, to: 900.0, rich: 1.0 }).loud(2.0)
+        kit.once(0.3).grains(kit.Grains { many: 300, thin: 1.0 }).rush(kit.Rush {}).hum(kit.Hum {})
+    ]
+    for r in all {
+        let x = cook(r)
+        assert x.len() == 14400
+        let top = 0.0f32
+        for v in x { assert v.is_finite() ; top = top.max(v.abs()) }
+        assert top > 0.1 && top <= 0.851
+        assert x[0].abs() < 0.01 && x[14399].abs() < 0.01
+    }
+}
+test "a loop has no seam, wherever something in it happens" {
+    for r in [motor(), kit.loop_of(0.5).grains(kit.Grains { many: 400, long: 0.03 }), kit.loop_of(0.5).strike(kit.Strike { at: 0.45, ring: 0.4, of: .String }), kit.loop_of(2.0).hum(kit.Hum { hz: 50.0 }).rate(.Quarter)] {
+        let x = cook(r)
+        let most = 0.0f32
+        for i in 2..x.len() { most = most.max((x[i] - 2.0 * x[i - 1] + x[i - 2]).abs()) }
+        let n = x.len()
+        assert (x[0] - 2.0 * x[n - 1] + x[n - 2]).abs() <= most * 1.05
+        assert (x[1] - 2.0 * x[0] + x[n - 1]).abs() <= most * 1.05
+    }
+}
+test "with fewer numbers a second it is as high and as long" {
+    for (rate, n, a_second) in [(kit.Rate.Full, 24000u64, 48000.0f32), (kit.Rate.Half, 12000, 24000.0), (kit.Rate.Quarter, 6000, 12000.0)] {
+        let x = cook(kit.loop_of(0.5).hum(kit.Hum { hz: 200.0, rich: 0.0 }).rate(rate))
+        assert x.len() == n && heard_at(x, 200.0, a_second) > 0.2 && heard_at(x, 100.0, a_second) < 0.01 && heard_at(x, 400.0, a_second) < 0.01
+    }
+}
+priv fn power(x: Vec<f32>) -> f32 { let s = 0.0f32 ; for v in x { s += v * v } ; (s / x.len().to_f32()).sqrt() }
+test "all come out about equally loud, a click and a rumble alike, and loud goes from there" {
+    let (a, b, c) = (cook(motor()), cook(kit.loop_of(1.0).hum(kit.Hum { hz: 440.0, rich: 0.2, loud: 0.01 })), cook(motor().loud(0.5)))
+    assert (power(a) / power(b)) > 0.6 && (power(a) / power(b)) < 1.7
+    assert (power(c) / power(a) - 0.5).abs() < 0.01
+}
+test "the same recipe is the same to the bit, another seed is another sound, and odd numbers do no harm" {
+    let stone = kit.once(0.1).grains(kit.Grains {})
+    let (a, b, c) = (cook(stone.clone()), cook(stone.clone()), cook(stone.clone().seed(2)))
+    let far = 0.0f32
+    for i in 0..a.len() { assert a[i].to_bits() == b[i].to_bits() ; far = far.max((a[i] - c[i]).abs()) }
+    assert far > 0.05
+    let nan = std.f32.NAN
+    let odd = cook(kit.once(nan).slide(kit.Slide { at: nan, up: -1.0, down: nan, hz: 0.0, to: 1.0e9, within: nan, rich: 9.0 }).air(kit.Air { hz: nan, narrow: 0.0, up: 0.0 }).strike(kit.Strike { hz: std.f32.INFINITY, ring: nan }).grains(kit.Grains { many: 50, long: 0.0, rise: nan, hz: -4.0 }).hum(kit.Hum { hz: nan }).rush(kit.Rush { beat: nan, wave: -3.0, far: nan }).loud(nan).room(nan))
+    assert odd.len() == 48000
+    for x in odd { assert x.is_finite() && x.abs() <= 0.851 }
+    assert cook(kit.once(0.1)).len() == 4800
+}

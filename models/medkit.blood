@@ -1,0 +1,24 @@
+/// A field dressing case, 0.42 m wide, with a green cross on pale paint. Its foot at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Medkit {}
+impl carve.Shape for Medkit {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.25, -0.03, -0.16), carve.at3(0.25, 0.40, 0.16)) }
+    fn body(f: Self, p: carve.V3) -> f32 {
+        let q = carve.at3(p.x.abs(), p.y, p.z.abs())
+        let d = bx(p, 0.0, 0.15, 0.0, 0.21, 0.145, 0.105, 0.030)
+        d = carve.high(d, -carve.high(carve.sdf_onion(bx(p, 0.0, 0.15, 0.0, 0.21, 0.145, 0.105, 0.030), 0.006), (p.y - 0.195).abs() - 0.0035))
+        d = carve.low(d, bx(q, 0.125, 0.195, 0.108, 0.022, 0.034, 0.010, 0.005))
+        d = carve.low(d, bx(q, 0.198, 0.15, 0.098, 0.020, 0.148, 0.015, 0.008))
+        let h = carve.high(carve.sdf_onion(bx(p, 0.0, 0.315, 0.0, 0.082, 0.040, 0.20, 0.020), 0.010), q.z - 0.014)
+        d = carve.low(d, carve.high(h, 0.285 - p.y))
+        let cross = carve.low(bx(p, 0.0, 0.125, 0.0, 0.062, 0.020, 0.110, 0.003), bx(p, 0.0, 0.125, 0.0, 0.020, 0.062, 0.110, 0.003))
+        carve.low(d, cross)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        let cross = p.z.abs() > 0.1065 && ((p.x.abs() < 0.064 && (p.y - 0.125).abs() < 0.022) || (p.x.abs() < 0.022 && (p.y - 0.125).abs() < 0.064))
+        old_paint(at, if cross { carve.V3.srgb(24u8, 142u8, 84u8) } else if p.x.abs() > 0.178 || p.y > 0.30 { carve.V3.srgb(82u8, 86u8, 78u8) } else { carve.V3.srgb(220u8, 214u8, 196u8) }, 0.22)
+    }
+}

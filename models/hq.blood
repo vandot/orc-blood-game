@@ -1,0 +1,67 @@
+/// The middle of the ministry, 16 m wide and 11 m high: a porch of four square pillars, a great door, the triangle above it. Front to -z.
+namespace models
+
+@derive(Copy)
+pub struct Hq {}
+priv fn hq_wall(p: carve.V3) -> f32 {
+    // no wall is quite flat, and quite flat ones came out with torn pictures
+    let q = carve.at3(p.x.abs(), p.y, p.z + 0.020 * (p.x * 0.83 + 0.3).sin() * (p.y * 0.71).cos() + 0.012 * (p.x * 2.1).cos())
+    let d = bx(q, 0.0, 5.4, 1.2, 7.99, 5.6, 0.6, 0.02)
+    // windows in tall strips beside the porch
+    for y in [2.4f32, 5.6, 8.6] { d = carve.high(d, -bx(q, 6.55, y, 0.6, 0.75, 1.15, 0.35, 0.02)) }
+    for x in [1.75f32, 4.2] { d = carve.high(d, -bx(q, x, 5.6, 0.6, 0.72, 1.15, 0.35, 0.02)) }
+    d = carve.high(d, -bx(q, 0.0, 1.95, 0.6, 1.55, 2.15, 0.45, 0.02))
+    // steps, pillars, the block that lies on them, cornice
+    for k in 0..3u64 { let n = k.to_f32() ; d = carve.low(d, bx(q, 0.0, 0.06 + 0.12 * n, -0.55 + 0.32 * n, 5.9 - 0.25 * n, 0.10, 1.35, 0.02)) }
+    for x in [2.45f32, 5.05] {
+        d = carve.low(d, bx(q, x, 3.9, -1.0, 0.42, 3.75, 0.42, 0.04))
+        d = carve.high(d, -bx(carve.at3((q.x - x).abs(), p.y, p.z), 0.0, 4.0, -1.44, 0.16, 3.1, 0.05, 0.02))
+        d = carve.low(d, bx(q, x, 0.62, -1.0, 0.56, 0.30, 0.56, 0.04))
+    }
+    d = carve.low(d, bx(q, 0.0, 8.25, -0.45, 5.75, 0.80, 1.25, 0.05))
+    d = carve.low(d, bx(q, 0.0, 9.10, -0.50, 5.95, 0.13, 1.42, 0.03))
+    d = carve.low(d, bx(q, 0.0, 10.85, 0.95, 7.99, 0.22, 0.62, 0.04))
+    for y in [3.98f32, 7.1] { d = carve.low(d, bx(q, 6.55, y, 0.62, 1.35, 0.09, 0.16, 0.03)) }
+    // shells struck the left corner of the block and the wall
+    let bite = p.sub(carve.at3(-5.9, 8.9, -1.6)).length() - 0.9 - 0.7 * noise(p, 1.2, 191u32)
+    let bite2 = p.sub(carve.at3(4.6, 9.9, 0.5)).length() - 0.55 - 0.5 * noise(p, 1.7, 192u32)
+    carve.high(d, -carve.low(bite, bite2) * 0.7)
+}
+priv fn hq_sign(p: carve.V3) -> f32 {
+    let e = emblem(p.x / 2.5, (p.y - 8.05) / 2.5)
+    carve.high((0.0 - e) * 0.5, (p.z + 1.72).abs() - 0.10)
+}
+priv fn hq_dark(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x.abs(), p.y, p.z)
+    // two wings of a bronze door with panels, window bars
+    let d = carve.high(bx(q, 0.76, 1.95, 0.95, 0.73, 2.10, 0.06, 0.01), -bx(carve.at3((q.x - 0.76).abs(), every(p.y - 0.4, 0.98), p.z), 0.0, 0.0, 0.88, 0.52, 0.38, 0.03, 0.02))
+    for y in [2.4f32, 5.6, 8.6] { d = carve.low(d, bar_grid(q, 6.55, y)) }
+    for x in [1.75f32, 4.2] { d = carve.low(d, bar_grid(q, x, 5.6)) }
+    d
+}
+priv fn bar_grid(q: carve.V3, x: f32, y: f32) -> f32 {
+    let c = carve.at3((q.x - x).abs(), q.y - y, q.z - 0.86)
+    carve.high(bx(c, 0.0, 0.0, 0.0, 0.76, 1.16, 0.035, 0.0), carve.low(every(q.x - x, 0.375) - 0.028, every(c.y, 0.76) - 0.028))
+}
+impl carve.Shape for Hq {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-8.2, -0.4, -2.2), carve.at3(8.2, 11.3, 2.0)) }
+    fn grain(f: Self) -> f32 { 0.03 }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 1.6 || p.y < 0.0 { 0.05 } else { 1.0 } }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(hq_wall(p), carve.low(hq_sign(p), hq_dark(p))) }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let q = carve.at3(p.x, p.y, 0.0)
+        let joint = carve.ramp(0.022, 0.0, carve.low(every(p.y, 0.95), every(p.x + 0.7 * ((p.y / 0.95).round() * 0.5).fract().abs() * 2.0, 1.9)))
+        f.body(p) + 0.016 * joint + 0.05 * carve.ramp(0.15, 0.04, carve.cells(q.mul(0.75), 193u32)) + 0.006 * noise(p, 5.0, 194u32)
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        let (w, s, k) = (hq_wall(p), hq_sign(p), hq_dark(p))
+        if s < w && s < k { let e = emblem(p.x / 2.5, (p.y - 8.05) / 2.5) ; return old_paint(at, if e < 0.26 || e > 0.6 { carve.V3.srgb(220u8, 100u8, 30u8) } else { carve.V3.srgb(210u8, 202u8, 180u8) }, 1.4) }
+        if k < w { return old_paint(at, carve.V3.srgb(62u8, 58u8, 48u8), 1.0) }
+        let (big, mid) = (noise(p, 0.45, 195u32), noise(p, 2.6, 196u32))
+        let c = carve.blend(carve.V3.srgb(158u8, 148u8, 128u8), carve.V3.srgb(196u8, 186u8, 164u8), carve.held(0.5 + big + 0.3 * mid, 0.0, 1.0))
+        let streak = carve.Noise { seed: 197 }.perlin3(p.x * 4.0, p.y * 0.35, 0.0).value
+        let run = carve.held(carve.ramp(0.05, 0.5, streak) * 0.5 + (1.0 - at.open) * 0.95 + 0.4 * carve.ramp(1.0, 0.0, p.y), 0.0, 0.8)
+        carve.Paint { color: carve.blend(carve.blend(c, carve.V3.srgb(72u8, 61u8, 48u8), run), carve.V3.srgb(222u8, 214u8, 194u8), carve.held(at.edge * 0.4, 0.0, 0.35)), rough: 0.9 }
+    }
+}

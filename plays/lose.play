@@ -1,0 +1,14 @@
+# Whoever stands in the open and doesn't shoot falls, and K goes on from the same place.
+wait 0.5s
+tap begin
+hold ahead 2s
+until state = lost within 60s
+expect falls = 1
+expect place = 0
+expect sound.lose = 1
+wait 2s
+tap fire
+wait 0.5s
+expect state = playing
+expect hp = 100
+expect falls = 1

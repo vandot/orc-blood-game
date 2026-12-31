@@ -1,0 +1,123 @@
+/// The soldiers of Drovania, and what flies about. They come round corners on foot, stop to aim, fire a burst and move again.
+/// Three may fire at a time, and each aims for a while first, so that whoever keeps moving has a chance.
+namespace game
+
+@derive(Copy, Eq)
+enum Doing { Waits, Moves, Aims, Fires }
+
+/// 0 a rifleman, 1 a runner with a machine pistol, 2 a gunner in heavy plates.
+struct Foe {
+    kind: u32
+    place: u32
+    /// Who holds stands where they are, as on a tower. Who is late comes only when the tank has been hit hard.
+    holds: bool = false
+    late: bool = false
+    /// Where they stood at first, for another try.
+    home: kit.Vec3
+    body: kit.Walker
+    hp: f32
+    awake: bool = false
+    doing: Doing = .Waits
+    /// Steps left of what they do, shots left of a burst.
+    left: u32 = 0
+    shots: u32 = 0
+    /// Which way they step aside, and whether they saw the player when last they looked.
+    side: f32 = 1.0
+    sees: bool = false
+    way: kit.Vec3 = kit.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    /// The step in which they were last hit, last fired and in which they fell. 0: never.
+    hurt: u32 = 0
+    fired: u32 = 0
+    fell: u32 = 0
+    /// How far beside the player the burst goes.
+    miss: kit.Vec3 = kit.Vec3 {}
+    figure: kit.Actor
+}
+fn Foe.lives(f: Foe) -> bool { f.fell == 0 }
+fn Foe.most(f: Foe) -> f32 { if f.kind == 0 { 78.0 } else if f.kind == 1 { 58.0 } else { 240.0 } }
+fn Foe.weapon(f: Foe) -> u32 { if f.kind == 0 { RIFLE } else if f.kind == 1 { SMG } else { LMG } }
+fn Foe.tall(f: Foe) -> f32 { if f.kind == 2 { 2.02 } else { 1.86 } }
+fn Foe.chest(f: Foe) -> kit.Vec3 { f.body.at.plus(kit.vec3(0.0, 0.69 * f.tall(), 0.0)) }
+/// What a shot can hit.
+fn Foe.target(f: Foe) -> kit.Solid { kit.capsule(f.body.at.plus(kit.vec3(0.0, 0.5 * f.tall(), 0.0)), if f.kind == 2 { 0.40 } else { 0.35 }, f.tall()) }
+fn Foe.muzzle(f: Foe) -> kit.Vec3 { f.body.at.plus(kit.vec3(0.0, 1.46, 0.0)).plus(f.way.times(0.85)).plus(f.way.cross(kit.UP).times(0.1)) }
+
+fn soldier(kind: u32, place: u32, at: kit.Vec3) -> Foe {
+    let f = Foe { kind, place, home: at, body: kit.walker(at), hp: 1.0, figure: kit.actor("soldier.glb", if kind == 2 { 2.02 } else { 1.86 }, at) }
+    f.hp = f.most()
+    f.body.steer.grip = 26.0
+    f.body.steer.speed = if kind == 0 { 3.9 } else if kind == 1 { 5.0 } else { 2.5 }
+    if kind == 1 { f.figure.color = kit.rgb(0xE9DEC4) }
+    if kind == 2 { f.figure.color = kit.rgb(0xB9B4AC) }
+    f.figure.play("Idle")
+    f.figure.step(at, f.way)
+    f
+}
+/// Everybody, from the place on where one begins.
+fn army(from: u32) -> Vec<Foe> {
+    let all: Vec<Foe> = []
+    let list: Vec<(u32, u32, f32, f32)> = [
+        (0, 0, -1.6, -19.4), (0, 0, 2.6, -19.8), (1, 0, -0.6, -29.5), (0, 0, 6.4, -20.6), (0, 0, -6.6, -31.2), (1, 0, 3.2, -36.2), (0, 0, -1.0, -36.6), (0, 0, -6.8, -22.4), (1, 0, 6.6, -34.6),
+        (0, 1, -3.4, -54.6), (1, 1, 3.4, -52.8), (1, 1, -5.8, -51.4), (0, 1, 5.4, -58.6), (1, 1, -4.6, -64.2), (0, 1, 6.2, -69.4), (0, 1, -2.2, -73.2), (2, 1, 0.4, -73.0), (0, 1, 4.2, -76.0), (1, 1, -6.0, -78.6), (0, 1, 2.0, -84.0), (1, 1, -2.0, -85.6),
+        (0, 2, 16.4, -79.6), (1, 2, 22.6, -84.0), (1, 2, 14.6, -84.4), (0, 2, 22.0, -70.2), (0, 2, 29.8, -83.4), (2, 2, 38.6, -82.2), (1, 2, 38.2, -79.0), (0, 2, 38.6, -86.6), (0, 2, 29.4, -72.6), (1, 2, 47.6, -72.0), (0, 2, 46.4, -86.6), (0, 2, 49.0, -86.8), (2, 2, 52.4, -84.6), (0, 2, 53.0, -75.6),
+        (0, 3, 47.2, -111.2), (0, 3, 49.2, -111.4), (1, 3, 38.4, -110.0), (1, 3, 57.6, -110.8), (0, 3, 33.0, -121.6), (0, 3, 63.4, -121.6), (2, 3, 48.0, -119.4), (0, 3, 41.6, -117.2), (0, 3, 54.6, -117.6),
+    ]
+    for (kind, place, x, z) in list { if place >= from { all.push(soldier(kind, place, kit.vec3(x, 0.0, z))) } }
+    for (place, x, z) in [(0u32, 5.6f32, -29.4f32), (2, 52.4, -68.6)] {
+        if place < from { continue }
+        let f = soldier(0, place, kit.vec3(x, 3.59, z))
+        f.holds = true
+        all.push(f)
+    }
+    for (kind, x, z) in [(0u32, 41.4f32, -140.4f32), (0, 55.4, -140.4), (2, 46.6, -141.4), (1, 50.0, -141.2)] {
+        let f = soldier(kind, 3, kit.vec3(x, 0.0, z))
+        f.late = true
+        all.push(f)
+    }
+    all
+}
+
+/// A round on its way to the player. Those of the player hit at once.
+@derive(Copy)
+struct Round { at: kit.Vec3, way: kit.Vec3, hurt: f32, age: u32 = 0 }
+const ROUND_FAST: f32 = 42.0
+
+/// The player's rocket or the tank's shell.
+@derive(Copy)
+struct Shell { at: kit.Vec3, way: kit.Vec3, ours: bool, age: u32 = 0, goal: kit.Vec3 = kit.Vec3 {} }
+
+/// What is only to be seen, from the step `born` on.
+@derive(Copy, Eq)
+enum Look { Dust, Sparks, Cloth, Blast, Case, Streak }
+@derive(Copy)
+struct Seen { look: Look, at: kit.Vec3, to: kit.Vec3 = kit.Vec3 {}, born: u32, long: u32, seed: u64 }
+
+/// The tank of the ministry. It drives up and down before the porch, its turret follows, and a ring says where the shell will land.
+struct Tank {
+    at: kit.Vec3 = kit.Vec3 { x: 48.0, y: 0.0, z: -131.0 }
+    was: kit.Vec3 = kit.Vec3 { x: 48.0, y: 0.0, z: -131.0 }
+    goes: f32 = 1.0
+    speed: f32 = 0.0
+    /// Where the turret looks.
+    yaw: f32 = 3.1415927
+    was_yaw: f32 = 3.1415927
+    hp: f32 = TANK_HP
+    awake: bool = false
+    /// Steps until the next shell is loaded, and since one is aimed at `goal`. 0: none is.
+    loads: u32 = 200
+    aims: u32 = 0
+    goal: kit.Vec3 = kit.Vec3 {}
+    /// Steps until the next burst of its machine gun.
+    burst: u32 = 130
+    fired: u32 = 0
+    hurt: u32 = 0
+    fell: u32 = 0
+}
+const TANK_HP: f32 = 2600.0
+const TANK_AIMS: u32 = 78
+const BLAST: f32 = 4.2
+/// The hull looks along +x and backs up instead of turning.
+const HULL_YAW: f32 = -1.5707964
+fn Tank.solid(t: Tank) -> kit.Solid { kit.block(t.at.plus(kit.vec3(0.0, 1.15, 0.0)), kit.vec3(6.7, 2.3, 3.5)) }
+fn Tank.pivot(t: Tank) -> kit.Vec3 { t.at.plus(kit.vec3(-0.2, 1.43, 0.0)) }
+fn Tank.muzzle(t: Tank) -> kit.Vec3 { t.pivot().plus(kit.vec3(0.0, 0.38, 0.0)).plus(kit.way_of(t.yaw, 0.0).times(5.1)) }

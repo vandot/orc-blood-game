@@ -1,0 +1,35 @@
+/// The P9, the sidearm one starts with: 0.21 m, its grip at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Pistol {}
+
+priv fn pistol_steel(p: carve.V3) -> f32 {
+    let slide = bx(p, 0.0, 0.062, -0.062, 0.0135, 0.0165, 0.100, 0.004)
+    let cut = carve.high(0.0015 - every(p.z, 0.0065) + 0.0, (p.z - 0.018).abs() - 0.016)
+    let d = carve.high(slide, -carve.high(cut * 0.7, 0.0125 - p.x.abs()))
+    d = carve.high(d, -bx(p, 0.010, 0.075, -0.062, 0.010, 0.008, 0.022, 0.002))
+    d = carve.low(d, bx(p, 0.002, 0.071, -0.062, 0.008, 0.005, 0.021, 0.001))
+    d = carve.low(d, bx(p, 0.0, 0.082, -0.152, 0.0018, 0.005, 0.004, 0.001))
+    d = carve.low(d, bx(carve.at3(p.x.abs(), p.y, p.z), 0.0062, 0.082, 0.028, 0.0035, 0.005, 0.004, 0.001))
+    d = carve.low(d, rod(p, 0.0, 0.064, -0.170, -0.12, 0.0075))
+    carve.high(d, -rod(p, 0.0, 0.064, -0.2, -0.13, 0.0048))
+}
+priv fn pistol_frame(p: carve.V3) -> f32 {
+    let d = bx(p, 0.0, 0.034, -0.060, 0.0125, 0.0125, 0.092, 0.004)
+    d = carve.low(d, bx(p, 0.0, 0.019, -0.110, 0.0105, 0.006, 0.032, 0.002))
+    let g = tipped(p, -0.028, 0.012, 0.30)
+    let check = 0.0007 * ((g.y * 900.0).sin() * (g.z * 900.0).sin())
+    d = carve.sdf_smin_cubic(d, carve.sdf_round_box(g, carve.at3(0.0145, 0.062, 0.0235), 0.010) + check, 0.008)
+    d = carve.low(d, carve.sdf_round_box(g.sub(carve.at3(0.0, -0.064, 0.0)), carve.at3(0.0155, 0.006, 0.026), 0.003))
+    d = carve.low(d, carve.high(carve.sdf_onion(bx(p, 0.0, 0.004, -0.046, 0.02, 0.020, 0.026, 0.010), 0.0022), p.x.abs() - 0.0055))
+    carve.low(d, pill(p, (0.0, 0.020, -0.040), (0.0, -0.002, -0.046), 0.0032))
+}
+impl carve.Shape for Pistol {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.04, -0.13, -0.20), carve.at3(0.04, 0.11, 0.08)) }
+    fn grain(f: Self) -> f32 { 0.0008 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(pistol_steel(p), pistol_frame(p)) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        if pistol_frame(at.p) < pistol_steel(at.p) { polymer(at, carve.V3.srgb(70u8, 68u8, 60u8)) } else { dark_steel(at) }
+    }
+}

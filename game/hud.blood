@@ -1,0 +1,142 @@
+/// The words and signs over the picture.
+namespace game
+
+const PANEL: u32 = 0x14181B
+const ORANGE: u32 = 0xFFB347
+const RED: u32 = 0xFF5A3C
+
+/// A box that is as wide as its words, and the words in it.
+fn tag(mut w: kit.Words, corner: kit.Corner, x: f32, y: f32, size: f32, color: kit.Color, dark: f32, says: str) {
+    let wide = w.width(size, says) ?? (size * 0.6 * says.len().to_f32())
+    w.box(corner, x, y, wide + size * 1.2, size * 1.7, 1.0, kit.rgb(PANEL).faded(dark))
+    let side = corner == .TopLeft || corner == .Left || corner == .BottomLeft || corner == .TopRight || corner == .Right || corner == .BottomRight
+    let middle = corner == .Middle || corner == .Left || corner == .Right
+    w.text(corner, if side { x + size * 0.6 } else { x }, if middle { y } else { y + size * 0.35 }, size, color, says)
+}
+fn time_of(steps: u32) -> str { let s = steps / 60 % 60 ; if s < 10 { "${steps / 3600}:0$s" } else { "${steps / 3600}:$s" } }
+
+fn hud(mut p: kit.Picture, g: Play) {
+    let bone = kit.rgb(BONE)
+    let orange = kit.rgb(ORANGE)
+    let breath = 0.86 + 0.14 * (p.time * 4.0).sin()
+    if g.state == .Menu {
+        p.words.text(.TopLeft, 6.0, 8.0, 15.0, orange, "IRON BORDER")
+        p.words.box(.TopLeft, 6.6, 24.6, 60.0, 0.6, 0.2, orange)
+        p.words.text(.TopLeft, 6.6, 27.4, 4.8, bone, "One soldier against the army of Drovania.")
+        p.words.box(.BottomLeft, 5.0, 5.0, 86.0, 34.0, 2.0, kit.rgb(PANEL).faded(0.78))
+        for (row, names, says) in [(0u32, "W A S D", "Run"), (1, "K", "Shoot, hold it down"), (2, "L", "Reload, rounds never run out"), (3, "J", "Change the weapon")] {
+            let y = 31.4 - row.to_f32() * 6.0
+            let x: f32 = 8.0
+            for one in names.split(" ") { p.words.key(.BottomLeft, x, y, 3.3, one) ; x += 5.6 }
+            p.words.text(.BottomLeft, 32.0, y + 0.3, 4.2, bone, says)
+        }
+        p.words.text(.BottomLeft, 8.0, 7.4, 4.4, orange.faded(breath), "The aim finds its mark by itself. K to begin")
+        return
+    }
+    if g.state == .Won {
+        let k = kit.soft(20.0, 70.0, (g.clock - g.ended).to_f32())
+        p.words.box(.BottomLeft, 5.0, 5.0, 98.0, 38.0, 2.0, kit.rgb(PANEL).faded(0.80 * k))
+        p.words.text(.BottomLeft, 10.0, 27.5, 11.0, orange.faded(k), "THE MINISTRY FELL")
+        p.words.text(.BottomLeft, 10.0, 19.0, 4.8, bone.faded(k), "Time ${time_of(g.ticks)}     Put down ${g.kills}     Falls ${g.falls}")
+        if g.clock - g.ended > 150 { p.words.text(.BottomLeft, 10.0, 9.6, 4.8, orange.faded(breath), "K to play again") }
+        return
+    }
+    if g.state == .Lost {
+        let k = kit.soft(4.0, 50.0, (g.clock - g.ended).to_f32())
+        p.words.box(.Middle, 0.0, 0.0, 400.0, 400.0, 0.0, kit.rgb(0x3A0A06).faded(0.42 * k))
+        p.words.box(.Middle, 0.0, 0.0, 96.0, 34.0, 2.0, kit.rgb(PANEL).faded(0.82 * k))
+        p.words.text(.Middle, 0.0, -7.5, 11.0, kit.rgb(RED).faded(k), "YOU FELL")
+        p.words.text(.Middle, 0.0, 3.0, 4.6, bone.faded(k), "K goes on from the ${place_name(g.place).lower()}")
+        p.words.text(.Middle, 0.0, 10.0, 4.2, bone.faded(0.8 * k), "R begins the whole way anew")
+        return
+    }
+
+    // hurt: red at the edges, and a mark to the side it came from
+    if g.pain > 0.02 {
+        let c = p.camera
+        for (x, y) in [(-0.62f32, 0.0f32), (0.62, 0.0), (-0.55, 0.32), (0.55, 0.32), (-0.55, -0.32), (0.55, -0.32)] {
+            let at = c.at.plus(c.ahead.times(0.55)).plus(c.right().times(x)).plus(c.up.times(y))
+            p.sprite(kit.Sprite { look: .Dust, at, tail: at, size: 0.62, color: kit.rgb(0xD81C08), bright: 0.8, fade: (g.pain * 0.9).min(0.8) })
+        }
+    }
+    if g.hurt != 0 && g.clock - g.hurt < 50 {
+        let fade = 1.0 - (g.clock - g.hurt).to_f32() / 50.0
+        let angle = kit.damage_angle(g.hero.at, g.eyes.yaw, g.hurt_from)
+        for n in 0..9u32 {
+            let a = angle + (n.to_f32() - 4.0) * 0.055
+            let size = 2.4 - (n.to_f32() - 4.0).abs() * 0.36
+            p.words.box(.Middle, a.sin() * 25.0, -a.cos() * 25.0, size, size, size * 0.5, kit.rgb(RED).faded(0.85 * fade))
+        }
+    }
+    sights(mut p, g)
+
+    // health and armour
+    p.words.box(.BottomLeft, 3.0, 3.0, 46.0, 13.5, 1.6, kit.rgb(PANEL).faded(0.74))
+    let low = g.hp < 30.0
+    let life = if low { kit.rgb(RED) } else { kit.rgb(0x7DE08C) }
+    p.words.icon(.BottomLeft, 5.0, 8.4, 6.0, if low { life.faded(breath) } else { life }, "M36 8 L64 8 L64 36 L92 36 L92 64 L64 64 L64 92 L36 92 L36 64 L8 64 L8 36 L36 36 Z")
+    p.words.text(.BottomLeft, 12.6, 8.0, 6.6, bone, "${g.hp.ceil().max(0.0).to_u32()}")
+    p.words.bar(.BottomLeft, 25.0, 9.9, 22.0, 2.4, g.hp / HEALTH, life)
+    p.words.bar(.BottomLeft, 25.0, 6.6, 22.0, 1.4, g.armour / ARMOUR, kit.rgb(0x6DB8FF))
+
+    // the weapon: what is in it, and that there is always more
+    let a = arm(g.hand)
+    let rounds = g.rounds[g.hand.to_u64()]
+    let few = rounds * 4 <= a.mag
+    p.words.box(.BottomRight, 3.0, 9.0, 46.0, 13.5, 1.6, kit.rgb(PANEL).faded(0.74))
+    p.words.text(.BottomRight, 5.4, 17.0, 4.0, orange, arm_name(g.hand))
+    p.words.text(.BottomRight, 17.4, 9.8, 6.4, if few { kit.rgb(RED) } else { bone }, "$rounds")
+    // a sign for "without an end"
+    p.words.icon(.BottomRight, 5.6, 8.9, 8.6, bone.faded(0.8), "M6 50 A22 22 0 1 1 50 50 A22 22 0 1 1 6 50 Z M15 50 A13 13 0 1 0 41 50 A13 13 0 1 0 15 50 Z M50 50 A22 22 0 1 1 94 50 A22 22 0 1 1 50 50 Z M59 50 A13 13 0 1 0 85 50 A13 13 0 1 0 59 50 Z")
+    let many: u32 = 0
+    for k in 0..6u64 { if g.has[k] { many += 1 } }
+    if many > 1 { p.words.text(.BottomRight, 32.4, 10.9, 4.0, bone.faded(0.6), "J change") }
+
+    // what is to be done
+    let left = alive(g)
+    p.words.box(.TopLeft, 3.0, 3.0, 52.0, 12.6, 1.6, kit.rgb(PANEL).faded(0.70))
+    p.words.text(.TopLeft, 5.4, 4.6, 4.0, orange, place_name(g.place))
+    let open = g.place < 3 && g.opened[g.place.to_u64()] != 0
+    p.words.text(.TopLeft, 5.4, 9.8, 4.2, bone, if open { if left == 0 { "The gate is open. Go on" } else { "$left come through the gate" } } else if g.place == 3 && g.tank.fell == 0 { if left == 1 { "Destroy the tank" } else { "The tank and ${left - 1} more" } } else if left == 1 { "1 soldier left" } else { "$left soldiers left" })
+
+    if g.place == 3 && g.tank.fell == 0 {
+        p.words.text(.Top, 0.0, 4.0, 4.0, bone, "MAMMOTH TANK")
+        p.words.bar(.Top, 0.0, 9.4, 58.0, 2.4, g.tank.hp / TANK_HP, kit.rgb(RED))
+    }
+    let since = g.clock - g.entered
+    if since < 150 {
+        let k = kit.soft(0.0, 18.0, since.to_f32()) * kit.soft(150.0, 118.0, since.to_f32())
+        p.words.text(.Middle, 0.0, -27.0, 9.0, bone.faded(k), place_name(g.place))
+    }
+    if g.got != 0 && g.clock - g.got < 110 { tag(mut p.words, .Middle, 0.0, 27.0, 4.6, kit.rgb(0xFFE0A0), 0.72, g.got_name) }
+}
+
+/// The cross in the middle, who is aimed at, and what the magazine asks for.
+fn sights(mut p: kit.Picture, g: Play) {
+    let color = if g.on_it { kit.rgb(RED) } else { kit.rgb(0xFFFFFF).faded(0.85) }
+    let gap = 1.5 + 60.0 * arm(g.hand).spread * 0.6 + 1.3 * g.kick + (if g.on_it { 0.0f32 } else { 0.9 })
+    for (x, y, w, h) in [(gap + 0.9, 0.0f32, 1.8f32, 0.38f32), (-gap - 0.9, 0.0, 1.8, 0.38), (0.0, gap + 0.9, 0.38, 1.8), (0.0, -gap - 0.9, 0.38, 1.8)] {
+        p.words.box(.Middle, x, y, w + 0.24, h + 0.24, 0.1, kit.rgb(0x000000).faded(0.45))
+        p.words.box(.Middle, x, y, w, h, 0.1, color)
+    }
+    if g.marked != 0 && g.clock - g.marked < 9 {
+        let fell = g.felled != 0 && g.clock - g.felled < 9
+        for (x, y) in [(1.0f32, 1.0f32), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            for n in 0..3u32 { let d = 1.5 + 0.55 * n.to_f32() ; p.words.box(.Middle, x * d, y * d, 0.6, 0.6, 0.3, if fell { kit.rgb(ORANGE) } else { kit.rgb(0xFFFFFF) }) }
+        }
+    }
+    if g.target != NOBODY && g.target != THE_TANK {
+        let f = g.foes[g.target.to_u64()]
+        p.bar_at(f.body.at.plus(kit.UP.times(f.tall() + 0.28)), 7.0, 0.9, f.hp / f.most(), kit.rgb(RED))
+    }
+    let a = arm(g.hand)
+    let rounds = g.rounds[g.hand.to_u64()]
+    if g.reloads > 0 {
+        p.words.text(.Middle, 0.0, 12.0, 4.0, kit.rgb(BONE), "RELOADING")
+        p.words.bar(.Middle, 0.0, 16.0, 22.0, 1.4, 1.0 - g.reloads.to_f32() / a.reload.to_f32(), kit.rgb(ORANGE))
+    } else if rounds * 5 <= a.mag && g.swaps == 0 {
+        let blink = if rounds == 0 { 0.8 + 0.2 * (p.time * 12.0).sin() } else { 0.75 }
+        p.words.key(.Middle, -9.0, 13.0, 4.2, "L")
+        p.words.text(.Middle, 3.5, 13.0, 4.8, kit.rgb(if rounds == 0 { RED } else { ORANGE }).faded(blink), "RELOAD")
+    }
+}

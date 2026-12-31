@@ -1,0 +1,45 @@
+/// The weapons: what each does, and what one has of them. There is no count of spare rounds, for there is no end to them.
+namespace game
+
+const KINDS: u32 = 6
+
+@derive(Copy)
+struct Arm {
+    mag: u32
+    /// Steps between two shots, and for a new magazine.
+    rate: u32
+    reload: u32
+    hurt: f32
+    pellets: u32 = 1
+    /// How far off a shot may go, radians.
+    spread: f32
+    /// How hard it kicks, 0 to 1.
+    kick: f32
+    /// Where the player holds it, metres from the eyes; where its muzzle is and the left hand, metres from its grip.
+    at: kit.Vec3
+    muzzle: kit.Vec3
+    left: kit.Vec3
+}
+fn arm_name(k: u32) -> str { if k == PISTOL { "P9 PISTOL" } else if k == SMG { "WASP SMG" } else if k == SHOTGUN { "BOAR SHOTGUN" } else if k == RIFLE { "KV-7 RIFLE" } else if k == LMG { "ANVIL MACHINE GUN" } else { "HAMMER ROCKETS" } }
+
+fn arm(k: u32) -> Arm {
+    if k == PISTOL { Arm { mag: 12, rate: 13, reload: 62, hurt: 26.0, spread: 0.008, kick: 0.55, at: kit.vec3(0.125, -0.150, -0.50), muzzle: kit.vec3(0.0, 0.064, -0.18), left: kit.vec3(-0.012, -0.062, 0.012) } }
+    else if k == SMG { Arm { mag: 32, rate: 5, reload: 80, hurt: 15.0, spread: 0.020, kick: 0.34, at: kit.vec3(0.155, -0.195, -0.50), muzzle: kit.vec3(0.0, 0.056, -0.31), left: kit.vec3(0.0, 0.004, -0.185) } }
+    else if k == SHOTGUN { Arm { mag: 7, rate: 44, reload: 112, hurt: 13.0, pellets: 9, spread: 0.050, kick: 1.0, at: kit.vec3(0.160, -0.195, -0.46), muzzle: kit.vec3(0.0, 0.062, -0.66), left: kit.vec3(0.0, 0.002, -0.33) } }
+    else if k == RIFLE { Arm { mag: 30, rate: 7, reload: 94, hurt: 25.0, spread: 0.011, kick: 0.42, at: kit.vec3(0.160, -0.210, -0.47), muzzle: kit.vec3(0.0, 0.058, -0.60), left: kit.vec3(0.0, 0.030, -0.285) } }
+    else if k == LMG { Arm { mag: 100, rate: 5, reload: 170, hurt: 22.0, spread: 0.019, kick: 0.46, at: kit.vec3(0.170, -0.225, -0.46), muzzle: kit.vec3(0.0, 0.062, -0.72), left: kit.vec3(0.0, 0.014, -0.300) } }
+    else { Arm { mag: 1, rate: 24, reload: 92, hurt: 170.0, spread: 0.0, kick: 1.0, at: kit.vec3(0.185, -0.185, -0.45), muzzle: kit.vec3(0.0, 0.080, -0.74), left: kit.vec3(0.0, 0.034, -0.290) } }
+}
+
+/// Something to walk over: a weapon (its number), a dressing case or a vest.
+@derive(Copy)
+struct Loot { model: u32, at: kit.Vec3, place: u32, taken: bool = false }
+fn lies(model: u32, x: f32, z: f32, place: u32) -> Loot { Loot { model, at: kit.vec3(x, 0.0, z), place } }
+fn loot() -> Vec<Loot> {
+    [
+        lies(SMG, 0.0, -13.0, 0), lies(MEDKIT, 6.2, -23.0, 0), lies(VEST, -5.6, -20.6, 0), lies(MEDKIT, -5.4, -37.4, 0),
+        lies(SHOTGUN, 0.2, -46.6, 1), lies(MEDKIT, -6.0, -59.0, 1), lies(RIFLE, -1.2, -67.6, 1), lies(VEST, 5.6, -70.2, 1), lies(MEDKIT, -5.6, -83.6, 1),
+        lies(MEDKIT, 13.0, -92.0, 2), lies(VEST, 22.6, -67.0, 2), lies(LMG, 30.0, -76.8, 2), lies(MEDKIT, 40.0, -84.8, 2), lies(MEDKIT, 53.4, -75.0, 2), lies(LAUNCHER, 48.0, -91.6, 2),
+        lies(MEDKIT, 38.2, -101.2, 3), lies(VEST, 58.0, -101.4, 3), lies(MEDKIT, 28.2, -114.6, 3), lies(MEDKIT, 68.0, -113.6, 3), lies(MEDKIT, 48.0, -112.6, 3), lies(VEST, 32.4, -125.0, 3), lies(MEDKIT, 66.6, -127.0, 3),
+    ]
+}

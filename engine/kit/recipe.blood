@@ -1,0 +1,136 @@
+/// Sounds out of the game's own numbers, made before they are needed. No recording, no licence, and a few lines each.
+///
+///     kit.about("Truck")
+///         .recipe("motor", kit.loop_of(2.0).hum(kit.Hum { hz: 110.0, rich: 0.7 }).rush(kit.Rush { hz: 900.0, loud: 0.2, beat: 110.0 }))
+///         .recipe("stone", kit.once(0.15).strike(kit.Strike { of: .Stone, hz: 900.0, ring: 0.05 }).air(kit.Air { hz: 4000.0, to: 900.0, down: 0.06 }))
+///         .recipe("bubble", kit.once(0.12).slide(kit.Slide { hz: 500.0, to: 900.0, down: 0.08 }))
+///
+/// A recipe lays things over each other. Four happen at a time `at`: a `slide`, a burst of `air`, a `strike`, a crowd of `grains`.
+/// Two go on from the beginning to the end: a `hum` and a `rush` of air. What a `loop_of` lets happen near its end rings on at its
+/// beginning, so no loop has a seam. All come out equally loud to the ear, and `.loud(..)` goes from there.
+///
+/// Make one sound for each thing that changes by itself, a motor's hum and its load, and mix them while they are held:
+/// loudness, pitch, `below` and `ring` in `kit.How` follow the game in every step.
+namespace kit
+
+/// What is struck. A string is plucked: its tones fit each other, so it plays tunes, and so does glass.
+@derive(Copy, Eq, Show)
+pub enum Matter { Wood, Metal, Stone, Glass, String }
+/// What a filter lets through: what lies below its `hz`, around it, or above it.
+@derive(Copy, Eq, Show)
+pub enum Through { Low, Band, High }
+/// How many numbers a second a sound is made of. Half is enough for one with nothing above 5000 Hz and a quarter for one with
+/// nothing above 2000: rumble, a deep hum, boiling. It is made as much faster, and takes as much less memory.
+@derive(Copy, Eq, Show)
+pub enum Rate { Full, Half, Quarter }
+
+/// A tone that glides. All times are in seconds.
+@derive(Copy, Eq, Show)
+pub struct Slide {
+    pub at: f32 = 0.0
+    /// How long it takes to come, and to be gone again.
+    pub up: f32 = 0.004
+    pub down: f32 = 0.4
+    pub hz: f32 = 220.0
+    /// Where it glides to within so many seconds, fast at first. 0 lets it stay.
+    pub to: f32 = 0.0
+    pub within: f32 = 0.1
+    /// Overtones: 0 is a pure tone, 1 rich.
+    pub rich: f32 = 0.0
+    pub loud: f32 = 0.5
+}
+/// A burst of air: noise through a filter that glides from `hz` to `to`. A `to` of 0 lets it stay.
+@derive(Copy, Eq, Show)
+pub struct Air {
+    pub at: f32 = 0.0
+    pub up: f32 = 0.002
+    pub down: f32 = 0.2
+    pub hz: f32 = 1000.0
+    pub to: f32 = 0.0
+    /// 0.7 is wide, from 4 on it whistles.
+    pub narrow: f32 = 0.8
+    pub through: Through = .Band
+    pub loud: f32 = 0.5
+}
+/// Something is struck. `ring` is how long its lowest tone lasts, `bright` 0 to 1 how hard the thing is that strikes.
+@derive(Copy, Eq, Show)
+pub struct Strike {
+    pub of: Matter = .Wood
+    pub at: f32 = 0.0
+    pub hz: f32 = 220.0
+    pub ring: f32 = 0.5
+    pub bright: f32 = 0.5
+    pub up: f32 = 0.0015
+    pub loud: f32 = 0.5
+}
+/// A crowd of tiny sounds at uneven times: bubbles, gravel, fat that spits, drops. Each is somewhere between `hz` and `to`.
+@derive(Copy, Eq, Show)
+pub struct Grains {
+    /// At most 20,000 of them.
+    pub many: u32 = 100
+    pub at: f32 = 0.0
+    /// Seconds in which they come. 0 is until the end.
+    pub over: f32 = 0.0
+    pub hz: f32 = 800.0
+    pub to: f32 = 4000.0
+    /// About so long is each.
+    pub long: f32 = 0.01
+    /// So many times higher at its end: 1.5 is a bubble, 0.6 a drop that falls on something.
+    pub rise: f32 = 1.0
+    /// 0 tones, 1 only noise.
+    pub noise: f32 = 0.5
+    /// 0 as many at the end as at the beginning, 1 they get rare.
+    pub thin: f32 = 0.0
+    pub loud: f32 = 0.5
+}
+/// Tones that go on: `hz` and what lies over it. `rich` 0 is one tone, 1 a saw.
+@derive(Copy, Eq, Show)
+pub struct Hum {
+    pub hz: f32 = 110.0
+    pub rich: f32 = 0.5
+    pub loud: f32 = 0.5
+}
+/// Air that goes on. It may wander, up to `far` of its pitch and at most `wave` times a second, and pulse `beat` times a second,
+/// `deep` from 0 to 1: with the `hz` of a hum it belongs to that motor.
+@derive(Copy, Eq, Show)
+pub struct Rush {
+    pub hz: f32 = 800.0
+    pub narrow: f32 = 0.7
+    pub loud: f32 = 0.5
+    pub wave: f32 = 1.0
+    pub far: f32 = 0.0
+    pub beat: f32 = 0.0
+    pub deep: f32 = 0.4
+}
+pub enum Layer { Slide(Slide), Air(Air), Strike(Strike), Grains(Grains), Hum(Hum), Rush(Rush) }
+
+pub struct Recipe {
+    pub layers: Vec<Layer>
+    pub seconds: f32
+    pub loops: bool
+    /// 1 is as loud as all others, 2 at most.
+    pub loudness: f32 = 1.0
+    pub hall: f32 = 0.0
+    pub dice: u64 = 1
+    pub rates: Rate = .Full
+}
+/// A sound that is played, so many seconds long, at most 60. `finish` lets it end softly, and what rings longer is cut there.
+pub fn once(seconds: f32) -> Recipe { Recipe { layers: [], seconds, loops: false } }
+/// A sound that is held and goes round after so many seconds. Two to four are enough for a motor; the ear notices when something
+/// uneven, such as boiling, comes again sooner than after four.
+pub fn loop_of(seconds: f32) -> Recipe { Recipe { layers: [], seconds, loops: true } }
+pub fn Recipe.slide(move r: Recipe, v: Slide) -> Recipe { r.layers.push(Layer.Slide(v)) ; r }
+pub fn Recipe.air(move r: Recipe, a: Air) -> Recipe { r.layers.push(Layer.Air(a)) ; r }
+pub fn Recipe.strike(move r: Recipe, s: Strike) -> Recipe { r.layers.push(Layer.Strike(s)) ; r }
+pub fn Recipe.grains(move r: Recipe, g: Grains) -> Recipe { r.layers.push(Layer.Grains(g)) ; r }
+pub fn Recipe.hum(move r: Recipe, h: Hum) -> Recipe { r.layers.push(Layer.Hum(h)) ; r }
+pub fn Recipe.rush(move r: Recipe, a: Rush) -> Recipe { r.layers.push(Layer.Rush(a)) ; r }
+/// 1 is as loud as all others. More than that only until its loudest moment is as high as it may be.
+pub fn Recipe.loud(move r: Recipe, loud: f32) -> Recipe { r.loudness = loud ; r }
+/// The room around it: 0 dry, 1 a hall. Not for a loop. Give the sound time for it.
+pub fn Recipe.room(move r: Recipe, room: f32) -> Recipe { r.hall = room ; r }
+/// Another one of the same kind: three stones with seeds of their own don't rattle like one.
+pub fn Recipe.seed(move r: Recipe, seed: u64) -> Recipe { r.dice = seed ; r }
+pub fn Recipe.rate(move r: Recipe, rate: Rate) -> Recipe { r.rates = rate ; r }
+/// For kit/plain: 48,000 a second divided by this.
+pub fn Recipe.divisor(r: Recipe) -> u32 { match r.rates { .Full => 1, .Half => 2, .Quarter => 4 } }

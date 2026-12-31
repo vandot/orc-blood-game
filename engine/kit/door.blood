@@ -1,0 +1,124 @@
+/// A door pivots around the bottom of one jamb. Its closed leaf runs along local +x.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct HingeDoor {
+    pub hinge: Vec3
+    pub wide: f32 = 1.2
+    pub high: f32 = 2.2
+    pub thick: f32 = 0.12
+    pub closed_yaw: f32 = 0.0
+    pub min_angle: f32 = -1.75
+    pub max_angle: f32 = 1.75
+    pub locked: bool = false
+    /// A locked door with no durability set needs a key.
+    pub lock_hp: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub spin: f32 = 0.0
+    priv target: Option<f32> = .None
+    pub slammed: bool = false
+    pub breached: bool = false
+}
+
+priv fn door_length(x: f32, usual: f32) -> f32 { if x.is_finite() { x.max(0.05) } else { usual } }
+
+pub fn hinge_door(hinge: Vec3, wide: f32, high: f32, thick: f32, closed_yaw: f32) -> HingeDoor {
+    HingeDoor {
+        hinge: if hinge.is_finite() { hinge } else { Vec3 {} },
+        wide: door_length(wide, 1.2), high: door_length(high, 2.2), thick: door_length(thick, 0.12),
+        closed_yaw: if closed_yaw.is_finite() { closed_yaw } else { 0.0 }
+    }
+}
+
+priv fn HingeDoor.stops(mut d: HingeDoor) {
+    d.min_angle = if d.min_angle.is_finite() { d.min_angle.min(0.0) } else { -1.75 }
+    d.max_angle = if d.max_angle.is_finite() { d.max_angle.max(0.0) } else { 1.75 }
+}
+
+priv fn HingeDoor.away(d: HingeDoor, actor_at: Vec3) -> f32 {
+    let side = actor_at.minus(d.hinge).turned(-d.closed_yaw).z
+    if d.min_angle == 0.0 || (side > 0.0 && d.max_angle > 0.0) { d.max_angle } else { d.min_angle }
+}
+
+pub fn HingeDoor.is_open(d: HingeDoor) -> bool { d.angle.abs() > 0.25 }
+
+pub fn HingeDoor.toggle(mut d: HingeDoor, actor_at: Vec3) -> bool {
+    if d.locked || !actor_at.is_finite() { return false }
+    d.stops()
+    // a narrow stop is reached long before 0.25: there half of the way counts as open, or nobody could shut it again
+    let stop = if d.angle > 0.0 { d.max_angle } else { d.min_angle }
+    let open = d.is_open() || (d.angle != 0.0 && d.angle.abs() >= stop.abs() * 0.5)
+    let goal = if open { 0.0 } else { d.away(actor_at) * 0.9 }
+    if goal == d.angle { return false }
+    d.spin = 0.0
+    d.target = .Some(goal)
+    true
+}
+
+pub fn HingeDoor.unlock(mut d: HingeDoor) { d.locked = false }
+
+/// A kick adds to the motion already there. A key never counts as a breach. True when the door moves or its lock breaks.
+pub fn HingeDoor.force_open(mut d: HingeDoor, actor_at: Vec3, speed: f32, damage: f32) -> bool {
+    if !actor_at.is_finite() { return false }
+    d.stops()
+    let stop = d.away(actor_at)
+    if stop == 0.0 { return false }
+    let broke = false
+    if d.locked {
+        if !(d.lock_hp > 0.0 && d.lock_hp.is_finite()) || !damage.is_finite() { return false }
+        d.lock_hp = (d.lock_hp - damage.max(0.0)).max(0.0)
+        if d.lock_hp > 0.0 { return false }
+        d.locked = false
+        d.breached = true
+        broke = true
+    }
+    let kick = if speed.is_finite() { speed.clamp(0.0, 20.0) } else { 0.0 }
+    if kick == 0.0 { return broke }
+    d.target = .None
+    d.spin += (if stop > 0.0 { kick } else { -kick })
+    true
+}
+
+pub fn HingeDoor.step(mut d: HingeDoor) {
+    d.slammed = false
+    d.stops()
+    if !d.angle.is_finite() { d.angle = 0.0 }
+    if !d.spin.is_finite() { d.spin = 0.0 }
+    if d.target is .Some(to) {
+        let goal = to.clamp(d.min_angle, d.max_angle)
+        let stride = 3.2 * STEP
+        if (goal - d.angle).abs() <= stride {
+            d.angle = goal
+            d.target = .None
+            d.slammed = goal == 0.0
+        } else {
+            d.angle += (if goal > d.angle { stride } else { -stride })
+            d.angle = d.angle.clamp(d.min_angle, d.max_angle)
+        }
+        return
+    }
+    d.angle += d.spin * STEP
+    d.spin *= 0.92
+    if (d.angle <= d.min_angle && d.spin < 0.0) || (d.angle >= d.max_angle && d.spin > 0.0) {
+        d.slammed = d.spin.abs() > 2.0
+        d.spin = if d.slammed { -d.spin * 0.25 } else { 0.0 }
+    }
+    d.angle = d.angle.clamp(d.min_angle, d.max_angle)
+}
+
+priv fn HingeDoor.leaf(d: HingeDoor) -> (HingeDoor, f32) {
+    let leaf = hinge_door(d.hinge, d.wide, d.high, d.thick, d.closed_yaw)
+    let yaw = leaf.closed_yaw + d.angle
+    (leaf, if yaw.is_finite() { yaw } else { leaf.closed_yaw })
+}
+
+pub fn HingeDoor.solid(d: HingeDoor) -> Solid {
+    let (leaf, yaw) = d.leaf()
+    let middle = leaf.hinge.plus(vec3(leaf.wide * 0.5, leaf.high * 0.5, 0.0).turned(yaw))
+    block(middle, vec3(leaf.wide, leaf.high, leaf.thick)).facing(yaw)
+}
+
+pub fn HingeDoor.latch_at(d: HingeDoor) -> Vec3 {
+    let (leaf, yaw) = d.leaf()
+    leaf.hinge.plus(vec3(leaf.wide * 0.88, leaf.high * 0.48, 0.0).turned(yaw))
+}

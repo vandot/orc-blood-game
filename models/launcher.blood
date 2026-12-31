@@ -1,0 +1,46 @@
+/// The Hammer, a rocket tube with its rocket in it: its grip at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Launcher {}
+
+priv fn hammer_tube(p: carve.V3) -> f32 {
+    let d = rod(p, 0.0, 0.080, -0.42, 0.42, 0.0330)
+    // the horn at its back
+    let k = carve.held((p.z - 0.36) / 0.14, 0.0, 1.0)
+    d = carve.low(d, rod(p, 0.0, 0.080, 0.36, 0.50, 0.034 + 0.026 * k) * 0.8)
+    d = carve.high(d, -rod(p, 0.0, 0.080, 0.44, 0.60, 0.030 + 0.022 * k))
+    for z in [-0.40f32, -0.20, 0.13, 0.34] { d = carve.low(d, rod(p, 0.0, 0.080, z - 0.009, z + 0.009, 0.0375)) }
+    d = carve.low(d, bx(p, 0.0, 0.036, -0.020, 0.013, 0.014, 0.075, 0.004))
+    d = carve.low(d, bx(p, -0.040, 0.100, -0.060, 0.012, 0.012, 0.030, 0.003))
+    d = carve.low(d, bx(p, -0.058, 0.140, -0.060, 0.013, 0.030, 0.045, 0.006))          // the sight
+    d = carve.high(d, -rod(p, -0.058, 0.146, -0.02, 0.0, 0.0085))
+    d = carve.high(d, -rod(p, -0.058, 0.146, -0.12, -0.095, 0.0095))
+    carve.low(d, carve.high(carve.sdf_onion(bx(p, 0.0, 0.004, -0.040, 0.02, 0.021, 0.030, 0.012), 0.0024), p.x.abs() - 0.006))
+}
+priv fn hammer_wood(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x, p.y - 0.080, p.z - 0.235)
+    let wrap = carve.sdf_cylinder(q, carve.at3(0.0, 0.0, -0.090), carve.at3(0.0, 0.0, 0.090), 0.0425) - 0.003
+    let d = wrap + 0.0020 * carve.ramp(0.005, 0.002, every(q.z, 0.030))
+    let f = carve.at3(p.x, p.y - 0.080, p.z + 0.300)
+    d = carve.low(d, carve.sdf_cylinder(f, carve.at3(0.0, 0.0, -0.085), carve.at3(0.0, 0.0, 0.085), 0.0400) - 0.003)
+    let g = tipped(p, -0.030, 0.016, 0.24)
+    carve.low(d, carve.sdf_round_box(g, carve.at3(0.0165, 0.062, 0.0225), 0.011))
+}
+priv fn hammer_rocket(p: carve.V3) -> f32 {
+    let q = carve.at3(p.x, -(p.z + 0.42), p.y - 0.080)
+    carve.sdf_lathe(q, [(0.0, -0.05), (0.026, -0.05), (0.026, 0.03), (0.046, 0.075), (0.050, 0.110), (0.046, 0.150), (0.030, 0.205), (0.012, 0.245), (0.010, 0.262), (0.0, 0.264)]) * 0.9
+}
+impl carve.Shape for Launcher {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.09, -0.12, -0.72), carve.at3(0.08, 0.20, 0.53)) }
+    fn grain(f: Self) -> f32 { 0.0024 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(hammer_tube(p), carve.low(hammer_wood(p), hammer_rocket(p))) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let (t, w, r) = (hammer_tube(at.p), hammer_wood(at.p), hammer_rocket(at.p))
+        if w < t && w < r { walnut(at) }
+        else if r < t {
+            let z = -(at.p.z + 0.42)
+            if (z - 0.095).abs() < 0.012 { old_paint(at, carve.V3.srgb(206u8, 120u8, 38u8), 0.10) } else { old_paint(at, carve.V3.srgb(96u8, 104u8, 62u8), 0.10) }
+        } else { old_paint(at, carve.V3.srgb(78u8, 84u8, 62u8), 0.12) }
+    }
+}

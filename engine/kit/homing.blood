@@ -1,0 +1,147 @@
+/// Hold an aim for a lock, then guide a shot one step at a time.
+namespace kit
+
+@derive(Copy, Eq, Show)
+pub struct LockOn {
+    pub cone: f32 = 0.24
+    pub max_range: f32 = 120.0
+    pub lock_time: f32 = 0.65
+    pub candidate: Option<u64> = .None
+    pub progress: f32 = 0.0
+    pub locked: bool = false
+}
+
+pub fn lock_on(cone: f32, max_range: f32, lock_time: f32) -> LockOn {
+    LockOn { cone: if cone.is_finite() { cone.clamp(0.02, 1.5) } else { 0.24 },
+        max_range: if max_range.is_finite() && max_range > 0.0 { max_range } else { 120.0 },
+        lock_time: if lock_time.is_finite() { lock_time.max(0.0) } else { 0.65 } }
+}
+
+pub fn LockOn.clear(mut l: LockOn) {
+    l.candidate = .None
+    l.locked = false
+    l.progress = 0.0
+}
+
+priv fn LockOn.pick(l: LockOn, aim: Ray, targets: [Vec3], solids: [Solid]) -> Option<u64> {
+    if !aim.from.is_finite() || !aim.way.is_finite() { return .None }
+    let forward = aim.way.unit()
+    let best: Option<u64> = .None
+    let dot = l.cone.cos()
+    for i in 0..targets.len() {
+        let d = targets[i].minus(aim.from)
+        let dist = d.length()
+        if !(dist > 0.000001 && dist <= l.max_range) { continue }
+        let line = ray(aim.from, d)
+        let score = forward.dot(line.way)
+        if score < dot || (best.is_some() && score == dot) { continue }
+        if line.first(solids, (dist - 0.1).max(0.0)).is_some() { continue }
+        best = .Some(i)
+        dot = score
+    }
+    best
+}
+
+/// Keep target indices stable. The first sighting starts the timer.
+pub fn LockOn.step(mut l: LockOn, aim: Ray, targets: [Vec3], solids: [Solid]) -> Option<u64> {
+    let settings = lock_on(l.cone, l.max_range, l.lock_time)
+    let best = settings.pick(aim, targets, solids)
+    if !l.progress.is_finite() { l.clear() }
+    if best.is_none() {
+        l.progress = (l.progress - STEP * 2.0).max(0.0)
+        if l.progress == 0.0 { l.clear() }
+    } else {
+        if best != l.candidate {
+            l.clear()
+            l.candidate = best
+        } else {
+            // Count whole steps so a rounding error cannot cost an extra step.
+            let steps = steps_of(settings.lock_time).to_f32()
+            if steps > 0.0 { l.progress = (((l.progress * steps + 0.5).floor() + 1.0) / steps).min(1.0) }
+        }
+        if settings.lock_time < STEP * 0.5 { l.progress = 1.0 }
+    }
+    l.locked = best.is_some() && l.progress >= 1.0
+    if l.locked { best } else { .None }
+}
+
+@derive(Eq, Show)
+pub struct Missile {
+    pub at: Vec3
+    pub prev_at: Vec3
+    pub way: Vec3
+    priv prev_turn: Turn
+    priv turn: Turn
+    pub speed: f32
+    pub turn_rate: f32
+    pub fuel: f32 = 6.0
+    pub target: u64
+    pub active: bool = true
+    pub expired: bool = false
+    pub trail: Vec<Vec3> = []
+}
+
+priv fn positive_rate(x: f32) -> f32 { if x.is_finite() { x.max(0.0) } else { 0.0 } }
+
+pub fn missile(at: Vec3, way: Vec3, speed: f32, turn_rate: f32, target: u64) -> Missile {
+    let dir = if way.is_finite() { way.unit_or(AHEAD) } else { AHEAD }
+    let start = if at.is_finite() { at } else { Vec3 {} }
+    let pitch = std.f32.atan2(dir.y, dir.level().length())
+    let turn = turn_about(RIGHT, pitch).then(turn_about(UP, yaw_of(dir))).tidy()
+    Missile { at: start, prev_at: start, way: dir, prev_turn: turn, turn, target, active: at.is_finite(),
+        speed: positive_rate(speed), turn_rate: positive_rate(turn_rate) }
+}
+
+priv fn towards_turn(from: Vec3, to: Vec3, limit: f32) -> Turn {
+    let cross = from.cross(to)
+    let angle = std.f32.atan2(cross.length(), from.dot(to))
+    // Directly behind has no preferred turn. Pick a perpendicular even for vertical flight.
+    let side = if from.y.abs() > 0.9 { RIGHT } else { UP }
+    let axis = cross.unit_or(from.cross(side).unit())
+    turn_about(axis, angle.min(limit))
+}
+
+/// Fuel and turn rate are seconds and radians per second. A lost target means straight flight.
+pub fn Missile.step(mut m: Missile, target_at: Option<Vec3>, solids: [Solid], radius: f32) -> Option<Hit> {
+    if !m.active { return .None }
+    m.prev_at = m.at
+    m.prev_turn = m.turn
+    m.fuel = positive_rate(m.fuel) - STEP
+    if m.fuel <= 0.0 {
+        m.active = false
+        m.expired = true
+        return .None
+    }
+    if target_at is .Some(goal) {
+        let d = goal.minus(m.at)
+        if d.is_finite() {
+            let turn = towards_turn(m.way, d.unit_or(m.way), positive_rate(m.turn_rate) * STEP)
+            m.way = turn.apply(m.way).unit_or(m.way)
+        }
+    }
+    // Carry the drawing along, so that it never rolls by itself.
+    m.turn = m.turn.then(towards_turn(m.turn.apply(AHEAD), m.way, std.f32.PI)).tidy()
+    let dist = positive_rate(m.speed) * STEP
+    let hit = ray(m.at, m.way).first_ball(positive_rate(radius), solids, dist)
+    if hit is .Some(h) {
+        m.at = h.at
+        m.active = false
+    } else {
+        m.at = m.at.plus(m.way.times(dist))
+    }
+    if m.trail.len() >= 16 { m.trail.truncate(15) }
+    m.trail.push(m.at)
+    for i in 1..m.trail.len() {
+        let k = m.trail.len() - i
+        m.trail[k] = m.trail[k - 1]
+    }
+    m.trail[0] = m.at
+    hit
+}
+
+pub fn Missile.seen_at(m: Missile, between: f32) -> Vec3 { m.prev_at.mix(m.at, between) }
+pub fn Missile.seen_turn(m: Missile, between: f32) -> Turn {
+    if between == 0.0 { return m.prev_turn }
+    if between == 1.0 { return m.turn }
+    m.prev_turn.mix(m.turn, between)
+}

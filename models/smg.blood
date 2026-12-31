@@ -1,0 +1,43 @@
+/// The Wasp, a short machine pistol: its grip at the origin.
+namespace models
+
+@derive(Copy)
+pub struct Smg {}
+
+priv fn smg_steel(p: carve.V3) -> f32 {
+    let d = bx(p, 0.0, 0.056, -0.070, 0.021, 0.029, 0.165, 0.009)
+    d = carve.high(d, -bx(p, 0.021, 0.066, -0.075, 0.006, 0.010, 0.032, 0.002))
+    let holes = carve.sdf_cylinder(carve.at3(p.x, p.y, every(p.z, 0.026)), carve.at3(-0.04, 0.066, 0.0), carve.at3(0.04, 0.066, 0.0), 0.0062)
+    d = carve.high(d, -carve.high(holes, (p.z + 0.182).abs() - 0.045))
+    let rail = carve.high(bx(p, 0.0, 0.090, -0.09, 0.0120, 0.007, 0.13, 0.002), 0.0032 - every(p.z, 0.0125))
+    d = carve.low(d, carve.low(rail, bx(p, 0.0, 0.086, -0.09, 0.009, 0.005, 0.13, 0.001)))
+    d = carve.low(d, rod(p, 0.0, 0.056, -0.290, -0.20, 0.0165))
+    d = carve.high(d, -rod(p, 0.0, 0.056, -0.31, -0.26, 0.0065))
+    d = carve.low(d, bx(p, 0.0, 0.104, -0.205, 0.0024, 0.014, 0.005, 0.001))
+    d = carve.low(d, bx(carve.at3(p.x.abs(), p.y, p.z), 0.009, 0.102, -0.205, 0.0022, 0.013, 0.008, 0.001))
+    d = carve.low(d, bx(p, 0.0, 0.103, 0.025, 0.010, 0.010, 0.008, 0.002))
+    d = carve.low(d, bx(p, -0.029, 0.066, -0.115, 0.012, 0.005, 0.007, 0.002))
+    // the stock, two rods and a plate
+    let q = carve.at3(p.x.abs(), p.y, p.z)
+    d = carve.low(d, rod(q, 0.0165, 0.062, 0.06, 0.225, 0.0052))
+    d = carve.low(d, bx(p, 0.0, 0.034, 0.230, 0.021, 0.046, 0.007, 0.005))
+    carve.low(d, carve.high(carve.sdf_onion(bx(p, 0.0, 0.006, -0.040, 0.02, 0.021, 0.028, 0.011), 0.0022), p.x.abs() - 0.0055))
+}
+priv fn smg_dark(p: carve.V3) -> f32 {
+    let g = tipped(p, -0.036, 0.022, 0.26)
+    let d = carve.sdf_round_box(g, carve.at3(0.0160, 0.062, 0.0235), 0.011) + 0.0014 * (g.y * 420.0).sin().max(0.0)
+    d = carve.low(d, pill(p, (0.0, 0.020, -0.036), (0.0, -0.004, -0.042), 0.0032))
+    d = carve.low(d, bx(p, 0.0, 0.016, -0.108, 0.0165, 0.024, 0.024, 0.005))
+    let y = p.y + 0.10
+    let ribs = 0.0012 * carve.ramp(0.0035, 0.0012, every(p.y, 0.024))
+    d = carve.low(d, carve.sdf_round_box(tipped(p, -0.092, -0.114, -0.10), carve.at3(0.0115, 0.098, 0.0175), 0.004) - ribs)
+    carve.low(d, bx(p, 0.0, 0.020, -0.190, 0.0145, 0.014, 0.036, 0.008))
+}
+impl carve.Shape for Smg {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.06, -0.22, -0.31), carve.at3(0.05, 0.14, 0.26)) }
+    fn grain(f: Self) -> f32 { 0.0012 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(smg_steel(p), smg_dark(p)) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        if smg_dark(at.p) < smg_steel(at.p) { polymer(at, carve.V3.srgb(52u8, 52u8, 52u8)) } else { dark_steel(at) }
+    }
+}

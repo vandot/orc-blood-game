@@ -1,0 +1,15 @@
+# R begins the whole way anew.
+wait 0.5s
+tap fire
+hold ahead+fire 5s
+expect kills >= 1
+expect rounds < 12
+tap reload
+expect reloading = true
+wait 2s
+expect rounds >= 12
+tap restart
+expect state = playing
+expect kills = 0
+expect owned = 1
+expect hero.z >= 4.5

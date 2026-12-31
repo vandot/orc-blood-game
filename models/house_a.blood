@@ -1,0 +1,116 @@
+/// The front of a town house, 8 m wide and 7.6 m high: door, shutter of a shop, three windows, a balcony. Front to -z, its foot at the origin.
+namespace models
+
+@derive(Copy)
+pub struct HouseA {}
+/// Where plaster has come off and bricks show, 0 to 1.
+priv fn bare_brick(p: carve.V3, seed: u32) -> f32 {
+    let q = carve.at3(p.x, p.y, 0.0)
+    carve.ramp(0.16, 0.20, noise(q, 0.62, seed) + 0.18 * noise(q, 3.4, 142u32) + 0.10 * carve.ramp(1.2, 0.0, p.y))
+}
+/// How deep the joints between bricks are here, 0 to 1.
+priv fn brick_joint(p: carve.V3) -> f32 {
+    let row = (p.y / 0.085).floor()
+    let odd = row - 2.0 * (row * 0.5).floor()
+    carve.ramp(0.011, 0.005, carve.low(every(p.y, 0.085), every(p.x + 0.12 * odd, 0.24)))
+}
+/// A window that opens inwards by `deep`, its middle at x, y.
+priv fn hole(p: carve.V3, x: f32, y: f32, a: f32, b: f32) -> f32 { bx(p, x, y, -0.25, a, b, 0.24, 0.01) }
+priv fn frame_of(p: carve.V3, x: f32, y: f32, a: f32, b: f32) -> f32 {
+    let q = carve.at3((p.x - x).abs(), (p.y - y).abs(), p.z)
+    let d = carve.high(bx(q, 0.0, 0.0, -0.09, a, b, 0.030, 0.005), -bx(q, 0.0, 0.0, -0.09, a - 0.07, b - 0.07, 0.2, 0.005))
+    d = carve.low(d, bx(q, 0.0, 0.0, -0.09, 0.030, b, 0.026, 0.004))
+    carve.low(d, bx(q, 0.0, b * 0.35, -0.09, a, 0.024, 0.024, 0.004))
+}
+priv fn house_a_wall(p: carve.V3) -> f32 {
+    let d = bx(p, 0.0, 3.70, 0.0, 3.995, 3.80, 0.25, 0.01)
+    d = carve.high(d, -hole(p, -2.55, 1.10, 0.55, 1.25))
+    d = carve.high(d, -hole(p, 1.15, 1.35, 2.10, 1.15))
+    for x in [-2.55f32, 0.0, 2.55] { d = carve.high(d, -hole(p, x, 5.25, 0.55, 0.95)) }
+    // plinth, band between the storeys, cornice, sills and lintels
+    d = carve.low(d, carve.high(bx(p, 0.0, 0.22, -0.02, 3.995, 0.34, 0.29, 0.02), -hole(p, -2.55, 1.10, 0.55, 1.25)))
+    d = carve.low(d, bx(p, 0.0, 3.62, -0.06, 3.995, 0.10, 0.26, 0.02))
+    d = carve.low(d, bx(p, 0.0, 3.49, -0.03, 3.995, 0.05, 0.25, 0.015))
+    d = carve.low(d, bx(p, 0.0, 7.32, -0.12, 3.995, 0.10, 0.32, 0.03))
+    d = carve.low(d, bx(p, 0.0, 7.16, -0.07, 3.995, 0.08, 0.27, 0.03))
+    d = carve.low(d, bx(carve.at3(every(p.x, 0.5), p.y, p.z), 0.0, 7.16, -0.20, 0.07, 0.10, 0.16, 0.015))
+    for x in [-2.55f32, 0.0, 2.55] {
+        d = carve.low(d, bx(p, x, 4.24, -0.10, 0.72, 0.055, 0.24, 0.015))
+        d = carve.low(d, bx(p, x, 6.30, -0.06, 0.72, 0.085, 0.24, 0.015))
+    }
+    d
+}
+priv fn house_a_wood(p: carve.V3) -> f32 {
+    let d: f32 = 9.0
+    for x in [-2.55f32, 2.55] { d = carve.low(d, frame_of(p, x, 5.25, 0.55, 0.95)) }
+    // shutters, one hangs askew; boards across the middle window
+    for x in [-3.42f32, -1.68, 1.68] {
+        let q = p.sub(carve.at3(x, 5.25, -0.285))
+        let slat = 0.010 * carve.ramp(0.0, 0.03, every(q.y, 0.075)) * carve.ramp(0.86, 0.84, q.y.abs()) * carve.ramp(0.24, 0.22, q.x.abs())
+        d = carve.low(d, carve.sdf_round_box(q, carve.at3(0.29, 0.93, 0.026), 0.006) + slat)
+    }
+    let askew = rolled(p, 3.45, 5.05, 0.20)
+    d = carve.low(d, carve.sdf_round_box(carve.at3(askew.x, askew.y, p.z + 0.290), carve.at3(0.29, 0.93, 0.026), 0.006) + 0.010 * carve.ramp(0.0, 0.03, every(askew.y, 0.075)) * carve.ramp(0.24, 0.22, askew.x.abs()))
+    for k in 0..4u64 {
+        let n = k.to_f32()
+        let b = rolled(p, 0.0, 4.62 + 0.42 * n, 0.13 * (n * 2.3 + 0.6).sin())
+        d = carve.low(d, carve.sdf_round_box(carve.at3(b.x, b.y, p.z + 0.27), carve.at3(0.70, 0.095, 0.018), 0.004))
+    }
+    // the door
+    let door = bx(p, -2.55, 1.08, -0.02, 0.55, 1.24, 0.035, 0.005)
+    for y in [0.48f32, 1.15, 1.80] { door = carve.high(door, -bx(carve.at3((p.x + 2.55).abs(), p.y, p.z), 0.25, y, -0.065, 0.18, 0.24, 0.018, 0.006)) }
+    carve.low(d, door)
+}
+priv fn house_a_iron(p: carve.V3) -> f32 {
+    // the shutter of the shop, dented, and the balcony's rail
+    let dent = 0.055 * carve.ramp(0.75, 0.0, p.sub(carve.at3(1.9, 0.9, -0.05)).length())
+    let roll = 0.013 * (p.y * 78.0).sin()
+    let d = carve.high((p.z + 0.055 - dent).abs() - 0.025 - roll, bx(p, 1.15, 1.35, -0.05, 2.10, 1.15, 0.2, 0.0)) * 0.6
+    d = carve.low(d, bx(p, 1.15, 2.60, -0.20, 2.20, 0.16, 0.14, 0.03))
+    d = carve.low(d, bx(p, -2.10, 1.08, -0.075, 0.018, 0.075, 0.030, 0.008))
+    d
+}
+impl carve.Shape for HouseA {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-4.1, -0.2, -0.6), carve.at3(4.1, 7.7, 0.4)) }
+    fn grain(f: Self) -> f32 { 0.016 }
+    fn finer(f: Self, p: carve.V3) -> f32 { if p.z > 0.20 { 0.06 } else { 1.0 } }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(house_a_wall(p), carve.low(house_a_wood(p), house_a_iron(p))) }
+    fn dist(f: Self, p: carve.V3) -> f32 {
+        let b = f.body(p)
+        if house_a_wall(p) > b + 0.0005 { return b + 0.0025 * noise(carve.at3(p.x * 6.0, p.y * 0.8, p.z), 6.0, 143u32) }
+        let e = bare_brick(p, 141u32)
+        b + e * (0.022 + 0.012 * brick_joint(p)) + (1.0 - e) * 0.004 * noise(p, 6.0, 144u32) + 0.03 * carve.ramp(0.14, 0.04, carve.cells(carve.at3(p.x * 1.3, p.y * 1.3, 2.0), 145u32))
+    }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint {
+        let p = at.p
+        let (w, o, i) = (house_a_wall(p), house_a_wood(p), house_a_iron(p))
+        if o < w && o < i { return old_wood(at, carve.V3.srgb(74u8, 108u8, 104u8)) }
+        if i < w { return old_paint(at, carve.V3.srgb(132u8, 128u8, 116u8), 1.0) }
+        house_paint(at, bare_brick(p, 141u32), carve.V3.srgb(206u8, 176u8, 128u8), carve.V3.srgb(222u8, 200u8, 160u8))
+    }
+}
+/// Painted boards that have seen many winters.
+priv fn old_wood(at: carve.Place, c: carve.V3) -> carve.Paint {
+    let p = at.p
+    let grain = carve.Noise { seed: 146 }.perlin3(p.x * 50.0, p.y * 4.0, p.z * 30.0).value
+    let worn = carve.ramp(0.0, 0.28, noise(p, 2.8, 147u32) + 0.4 * grain + at.edge * 0.4)
+    let bare = carve.blend(carve.V3.srgb(112u8, 94u8, 72u8), carve.V3.srgb(156u8, 138u8, 112u8), 0.5 + grain)
+    let dirt = carve.held((1.0 - at.open) * 1.1, 0.0, 0.85)
+    carve.Paint { color: carve.blend(carve.blend(c, bare, worn), carve.V3.srgb(38u8, 31u8, 25u8), dirt), rough: 0.84 }
+}
+priv fn house_paint(at: carve.Place, bare: f32, one: carve.V3, two: carve.V3) -> carve.Paint {
+    let p = at.p
+    let (big, mid) = (noise(p, 0.7, 148u32), noise(p, 4.5, 149u32))
+    let plaster = carve.blend(one, two, carve.held(0.5 + 1.0 * big + 0.3 * mid, 0.0, 1.0))
+    let row = (p.y / 0.085).floor()
+    let odd = row - 2.0 * (row * 0.5).floor()
+    let k = 0.5 + 0.5 * (row * 3.7 + ((p.x + 0.12 * odd) / 0.24).round() * 8.3).sin()
+    let brick = carve.blend(carve.V3.srgb(138u8, 74u8, 50u8), carve.V3.srgb(172u8, 106u8, 76u8), k)
+    brick = carve.blend(brick, carve.V3.srgb(164u8, 152u8, 132u8), brick_joint(p) * 0.8)
+    let c = carve.blend(plaster, brick, bare)
+    let streak = carve.Noise { seed: 150 }.perlin3(p.x * 6.0, p.y * 0.45, 0.0).value
+    let run = carve.held(carve.ramp(0.05, 0.5, streak) * 0.55 + (1.0 - at.open) * 1.0 + 0.6 * carve.ramp(0.9, 0.0, p.y + 0.5 * mid) + 0.10 * at.n.y, 0.0, 0.82)
+    // soot above the windows
+    let pale = carve.held(at.edge * 0.5, 0.0, 0.4)
+    carve.Paint { color: carve.blend(carve.blend(c, carve.V3.srgb(70u8, 58u8, 45u8), run), carve.V3.srgb(226u8, 214u8, 188u8), pale), rough: 0.9 }
+}

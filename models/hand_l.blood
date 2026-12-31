@@ -1,0 +1,26 @@
+/// The player's left hand below a fore-end whose lower side is at the origin.
+namespace models
+
+@derive(Copy)
+pub struct HandL {}
+
+priv fn left_glove(p: carve.V3) -> f32 {
+    let d = bx(p, -0.002, -0.017, 0.004, 0.030, 0.0145, 0.040, 0.012)
+    for k in 0..4u64 {
+        let z = -0.032 + 0.0225 * k.to_f32()
+        let long = if k == 3 { 0.85f32 } else { 1.0 }
+        d = carve.sdf_smin_cubic(d, chain(p, [(0.014, -0.019, z), (0.037, -0.010, z - 0.003), (0.039, 0.016 * long, z - 0.005), (0.030, 0.036 * long, z - 0.006)], 0.0106), 0.004)
+    }
+    d = carve.sdf_smin_cubic(d, chain(p, [(-0.018, -0.018, 0.020), (-0.036, -0.004, -0.004), (-0.038, 0.020, -0.030), (-0.032, 0.034, -0.040)], 0.0118), 0.008)
+    d = carve.sdf_smin_cubic(d, bx(p, 0.004, -0.032, -0.004, 0.030, 0.005, 0.030, 0.004), 0.003)
+    carve.sdf_smin_cubic(d, pill(p, (-0.006, -0.022, 0.036), (-0.040, -0.062, 0.115), 0.0290), 0.018)
+}
+priv fn left_sleeve(p: carve.V3) -> f32 { sleeve_of(p, carve.at3(-0.043, -0.066, 0.122), carve.at3(-0.190, -0.235, 0.47), 0.0390) }
+
+impl carve.Shape for HandL {
+    fn room(f: Self) -> (carve.V3, carve.V3) { (carve.at3(-0.27, -0.32, -0.08), carve.at3(0.07, 0.07, 0.55)) }
+    fn grain(f: Self) -> f32 { 0.0019 }
+    fn body(f: Self, p: carve.V3) -> f32 { carve.low(left_glove(p), left_sleeve(p)) }
+    fn dist(f: Self, p: carve.V3) -> f32 { f.body(p) + 0.0006 * noise(p, 60.0, 54u32) }
+    fn paint(f: Self, at: carve.Place) -> carve.Paint { glove_paint(at, left_sleeve(at.p) < left_glove(at.p)) }
+}
